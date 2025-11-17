@@ -1,5 +1,6 @@
 #include "nm_server.h"
 #include "ss_manager.h"
+#include "client_manager.h"
 #include "../common/logging.h"
 #include "../common/protocol.h"
 #include <stdio.h>
@@ -163,9 +164,17 @@ int init_name_server(int client_port, int ss_port) {
         return -1;
     }
     
+    // Initialize client manager
+    if (init_client_manager() < 0) {
+        log_error("NM", "Failed to initialize client manager");
+        cleanup_ss_manager();
+        return -1;
+    }
+    
     // Create client socket
     client_socket_fd = create_socket(client_port);
     if (client_socket_fd < 0) {
+        cleanup_client_manager();
         cleanup_ss_manager();
         return -1;
     }
@@ -178,6 +187,7 @@ int init_name_server(int client_port, int ss_port) {
     ss_socket_fd = create_socket(ss_port);
     if (ss_socket_fd < 0) {
         close(client_socket_fd);
+        cleanup_client_manager();
         cleanup_ss_manager();
         return -1;
     }
@@ -232,18 +242,77 @@ void shutdown_name_server() {
         close(ss_socket_fd);
     }
     
+    cleanup_client_manager();
     cleanup_ss_manager();
     log_info("NM", "Name Server shutdown complete");
 }
 
-// Placeholder for client connection handler
+// Client connection handler with registration
 void* handle_client_connection(void *arg) {
     int client_fd = *(int*)arg;
     free(arg);
     
     log_info("NM", "Client handler thread started");
     
-    // TODO: Implement client message handling
+    // Receive registration message
+    ClientRegisterMsg reg_msg;
+    ssize_t bytes = recv(client_fd, &reg_msg, sizeof(reg_msg), 0);
+    
+    if (bytes != sizeof(reg_msg)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Failed to receive client registration (got %ld bytes, expected %lu)",
+                 bytes, sizeof(reg_msg));
+        log_error("NM", msg);
+        close(client_fd);
+        return NULL;
+    }
+    
+    // Convert from network byte order
+    reg_msg.header.magic_number = ntohl(reg_msg.header.magic_number);
+    reg_msg.header.version = ntohs(reg_msg.header.version);
+    reg_msg.header.message_type = ntohs(reg_msg.header.message_type);
+    reg_msg.header.payload_length = ntohl(reg_msg.header.payload_length);
+    reg_msg.nm_port = ntohs(reg_msg.nm_port);
+    reg_msg.ss_port = ntohs(reg_msg.ss_port);
+    
+    char debug_msg[256];
+    snprintf(debug_msg, sizeof(debug_msg),
+             "Received client msg: magic=0x%X, type=%d, username=%s",
+             reg_msg.header.magic_number, reg_msg.header.message_type,
+             reg_msg.username);
+    log_info("NM", debug_msg);
+    
+    if (reg_msg.header.message_type != MSG_CLIENT_REGISTER) {
+        snprintf(debug_msg, sizeof(debug_msg),
+                 "Invalid message type from client: expected %d, got %d",
+                 MSG_CLIENT_REGISTER, reg_msg.header.message_type);
+        log_error("NM", debug_msg);
+        close(client_fd);
+        return NULL;
+    }
+    
+    // Register client
+    int result = register_client(reg_msg.username, reg_msg.ip_address,
+                                 reg_msg.nm_port, reg_msg.ss_port);
+    
+    // Send acknowledgment
+    MessageHeader ack;
+    ack.magic_number = htonl(MAGIC_NUMBER);
+    ack.version = htons(0x0100);
+    ack.message_type = htons(result == 0 ? MSG_ACK : MSG_ERROR);
+    ack.payload_length = htonl(0);
+    memset(ack.sender_id, 0, sizeof(ack.sender_id));
+    strncpy(ack.sender_id, "NM_SERVER", sizeof(ack.sender_id) - 1);
+    
+    send(client_fd, &ack, sizeof(ack), 0);
+    
+    if (result == 0) {
+        // Keep connection alive for future commands (placeholder)
+        // For now, just close after registration
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Client %s registered successfully", reg_msg.username);
+        log_info("NM", msg);
+    }
     
     close(client_fd);
     log_info("NM", "Client disconnected");

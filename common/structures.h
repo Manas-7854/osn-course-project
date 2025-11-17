@@ -23,4 +23,16 @@ typedef struct {
     char server_id[64];
 } FileMapping;
 
+// Client Information
+typedef struct {
+    char username[64];
+    char client_id[64];
+    char ip_address[46];
+    uint16_t nm_port;
+    uint16_t ss_port;
+    time_t connected_time;
+    uint8_t is_authenticated;
+    uint32_t active_operations;
+} ClientInfo;
+
 #endif

@@ -11,7 +11,7 @@ NM_DIR = name_server
 COMMON_OBJS = $(COMMON_DIR)/errors.o $(COMMON_DIR)/logging.o $(COMMON_DIR)/hashmap.o
 
 # Name Server
-NM_OBJS = $(NM_DIR)/main.o $(NM_DIR)/nm_server.o $(NM_DIR)/ss_manager.o
+NM_OBJS = $(NM_DIR)/main.o $(NM_DIR)/nm_server.o $(NM_DIR)/ss_manager.o $(NM_DIR)/client_manager.o
 NM_TARGET = nm_server
 
 # Default target

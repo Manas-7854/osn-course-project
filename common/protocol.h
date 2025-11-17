@@ -60,4 +60,13 @@ typedef struct __attribute__((packed)) {
     uint8_t status;
 } HeartbeatMsg;
 
+// Client Registration Message
+typedef struct __attribute__((packed)) {
+    MessageHeader header;
+    char username[64];
+    char ip_address[46];
+    uint16_t nm_port;
+    uint16_t ss_port;
+} ClientRegisterMsg;
+
 #endif
