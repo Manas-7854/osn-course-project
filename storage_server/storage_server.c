@@ -208,16 +208,19 @@ int main(int argc, char* argv[]) {
     
     char log_msg[512];
     snprintf(log_msg, sizeof(log_msg), "Starting Storage Server with ID: %s, Path: %s (mode: %s)", 
-             ss_id, storage_path, is_reconnect ? "reconnect" : "new");
+             ss_id, storage_path[0] ? storage_path : "(will be retrieved)", is_reconnect ? "reconnect" : "new");
     log_message("STORAGE_SERVER", log_msg);
     log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", log_msg);
     
-    // Verify/create storage path
-    if (verify_storage_path() < 0) {
-        log_error("STORAGE_SERVER", "Failed to setup storage path");
-        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to setup storage path");
-        if (ss_log_file) fclose(ss_log_file);
-        exit(EXIT_FAILURE);
+    // For new servers, verify/create storage path before connecting
+    // For reconnect, we need to get the path from NM first
+    if (!is_reconnect) {
+        if (verify_storage_path() < 0) {
+            log_error("STORAGE_SERVER", "Failed to setup storage path");
+            log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to setup storage path");
+            if (ss_log_file) fclose(ss_log_file);
+            exit(EXIT_FAILURE);
+        }
     }
     
     // Connect to name server
@@ -226,6 +229,16 @@ int main(int argc, char* argv[]) {
         log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to establish connection with Name Server");
         if (ss_log_file) fclose(ss_log_file);
         exit(EXIT_FAILURE);
+    }
+    
+    // For reconnect, verify/create storage path after getting it from NM
+    if (is_reconnect) {
+        if (verify_storage_path() < 0) {
+            log_error("STORAGE_SERVER", "Failed to setup storage path");
+            log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to setup storage path");
+            if (ss_log_file) fclose(ss_log_file);
+            exit(EXIT_FAILURE);
+        }
     }
     
     log_message("STORAGE_SERVER", "Storage Server ready");
