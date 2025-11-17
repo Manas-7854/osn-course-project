@@ -1,0 +1,24 @@
+# Compiled files
+*.o
+*.out
+*.a
+*.so
+
+# Executables
+nm_server
+ss_server
+client
+
+# Log files
+*.log
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
