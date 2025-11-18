@@ -48,7 +48,18 @@ typedef enum {
     MSG_INFO_FILE,
     MSG_INFO_FILE_RESPONSE,
     MSG_LIST_USERS,
-    MSG_LIST_USERS_RESPONSE
+    MSG_LIST_USERS_RESPONSE,
+    // WRITE operation messages
+    MSG_WRITE_FILE,              // Client → NM: Request to write
+    MSG_WRITE_FILE_ACK,          // NM → Client: Permission granted
+    MSG_WRITE_FILE_DENIED,       // NM → Client: Permission denied
+    MSG_WRITE_LOCK_SENTENCE,     // NM → SS: Lock sentence request
+    MSG_WRITE_LOCK_ACK,          // SS → NM: Lock acquired
+    MSG_WRITE_LOCK_DENIED,       // SS → NM: Lock unavailable (already locked)
+    MSG_WRITE_UPDATE_WORD,       // Client → NM → SS: Update word
+    MSG_WRITE_UPDATE_ACK,        // SS → NM → Client: Update successful
+    MSG_WRITE_RELEASE_LOCK,      // Client → NM → SS: Release lock (ETIRW)
+    MSG_WRITE_RELEASE_ACK        // SS → NM → Client: Lock released
 } MessageType;
 
 // File Access Rights
@@ -105,6 +116,13 @@ typedef struct {
     // For LIST command
     int user_count;
     char user_list[100][MAX_USERNAME_LENGTH];  // List of usernames
+    // For WRITE operation
+    int sentence_number;                    // Which sentence to edit
+    int word_index;                         // Which word in sentence
+    char word_content[256];                 // New word content
+    int lock_status;                        // 0=unlocked, 1=locked
+    char locked_by[MAX_USERNAME_LENGTH];   // Who has the lock
+    int sentence_count;                     // Total sentences in file
 } Message;
 
 // Function Prototypes

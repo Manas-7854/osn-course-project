@@ -45,8 +45,15 @@ $(CLIENT): $(CLIENT_DIR)/client.c $(COMMON_OBJ)
 	$(CC) $(CFLAGS) $(CLIENT_DIR)/client.c $(COMMON_OBJ) -o $(CLIENT)
 
 # Storage Server
-$(SS): $(SS_DIR)/storage_server.c $(COMMON_OBJ)
-	$(CC) $(CFLAGS) $(SS_DIR)/storage_server.c $(COMMON_OBJ) -o $(SS)
+SS_OBJS = $(SS_DIR)/ss_locks.o $(SS_DIR)/ss_file_parser.o
+$(SS): $(SS_DIR)/storage_server.c $(SS_OBJS) $(COMMON_OBJ)
+	$(CC) $(CFLAGS) $(SS_DIR)/storage_server.c $(SS_OBJS) $(COMMON_OBJ) -o $(SS)
+
+$(SS_DIR)/ss_locks.o: $(SS_DIR)/ss_locks.c $(SS_DIR)/ss_locks.h $(COMMON_DIR)/common.h
+	$(CC) $(CFLAGS) -c $(SS_DIR)/ss_locks.c -o $(SS_DIR)/ss_locks.o
+
+$(SS_DIR)/ss_file_parser.o: $(SS_DIR)/ss_file_parser.c $(SS_DIR)/ss_file_parser.h $(COMMON_DIR)/common.h
+	$(CC) $(CFLAGS) -c $(SS_DIR)/ss_file_parser.c -o $(SS_DIR)/ss_file_parser.o
 
 # Individual targets
 nm_server: $(NM_SERVER)
@@ -54,7 +61,7 @@ client: $(CLIENT)
 storage_server: $(SS)
 
 clean:
-	rm -f $(COMMON_OBJ) $(NM_OBJS) $(NM_SERVER) $(CLIENT) $(SS)
+	rm -f $(COMMON_OBJ) $(NM_OBJS) $(SS_OBJS) $(NM_SERVER) $(CLIENT) $(SS)
 	rm -rf storage_ss*
 	rm -f *.log
 

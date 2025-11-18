@@ -1,4 +1,6 @@
 #include "../common/common.h"
+#include "ss_locks.h"
+#include "ss_file_parser.h"
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -214,6 +216,227 @@ void* handle_nm_messages(void* arg) {
                 log_message("STORAGE_SERVER", log_msg);
                 log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
             }
+        } else if (msg.type == MSG_WRITE_LOCK_SENTENCE) {
+            // Handle sentence lock request
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "Lock request for file '%s', sentence %d by user '%s'",
+                     msg.filename, msg.sentence_number, msg.client_id);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+            response.filename[MAX_FILENAME_LENGTH - 1] = '\0';
+            response.sentence_number = msg.sentence_number;
+            
+            // Validate sentence number (basic check)
+            if (msg.sentence_number < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Invalid sentence number: %d (must be >= 0)", msg.sentence_number);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Invalid sentence number");
+                continue;
+            }
+            
+            // Check if file exists
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            FILE* test_file = fopen(filepath, "r");
+            if (!test_file) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "File '%s' not found", msg.filename);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "File not found");
+                continue;
+            }
+            fclose(test_file);
+            
+            // Try to acquire lock
+            int lock_result = acquire_sentence_lock(msg.filename, 
+                                                   msg.sentence_number, 
+                                                   msg.client_id);
+            
+            if (lock_result == 0) {
+                response.type = MSG_WRITE_LOCK_ACK;
+                snprintf(response.message, sizeof(response.message),
+                        "Lock acquired on sentence %d of file '%s'",
+                        msg.sentence_number, msg.filename);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "Lock acquired");
+            } else if (lock_result == -2) {
+                response.type = MSG_WRITE_LOCK_DENIED;
+                char* owner = get_lock_owner(msg.filename, msg.sentence_number);
+                snprintf(response.message, sizeof(response.message),
+                        "Sentence %d is locked by user '%s'",
+                        msg.sentence_number, owner ? owner : "unknown");
+                if (owner) free(owner);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "DENIED", response.message);
+            } else {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to acquire lock on sentence %d", msg.sentence_number);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Lock acquisition failed");
+            }
+            
+            send(nm_socket, &response, sizeof(Message), 0);
+            
+        } else if (msg.type == MSG_WRITE_UPDATE_WORD) {
+            // Handle word update
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg),
+                     "Update word request: file '%s', sentence %d, word %d",
+                     msg.filename, msg.sentence_number, msg.word_index);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+            response.filename[MAX_FILENAME_LENGTH - 1] = '\0';
+            response.sentence_number = msg.sentence_number;
+            response.word_index = msg.word_index;
+            
+            // Validate input parameters
+            if (msg.sentence_number < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Invalid sentence number: %d", msg.sentence_number);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Invalid sentence number");
+                continue;
+            }
+            
+            if (msg.word_index < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Invalid word index: %d", msg.word_index);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Invalid word index");
+                continue;
+            }
+            
+            // Verify lock
+            if (!is_sentence_locked(msg.filename, msg.sentence_number)) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Sentence %d is not locked", msg.sentence_number);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Sentence not locked");
+                continue;
+            }
+            
+            // Build file path
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            // Parse file (now supports empty files)
+            FileContent* content = parse_file_to_sentences(filepath);
+            if (!content) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to parse file '%s'", msg.filename);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "File parsing failed");
+                continue;
+            }
+            
+            // Check if sentence number is valid for this file
+            // Note: Empty files now have 1 empty sentence (sentence 0)
+            if (msg.sentence_number >= content->sentence_count) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Sentence number %d out of range (file has %d sentences)",
+                        msg.sentence_number, content->sentence_count);
+                send(nm_socket, &response, sizeof(Message), 0);
+                free_file_content(content);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Sentence number out of range");
+                continue;
+            }
+            
+            // Update word
+            int update_result = update_word_in_sentence(content, 
+                                                        msg.sentence_number,
+                                                        msg.word_index,
+                                                        msg.word_content);
+            
+            if (update_result != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Invalid sentence or word index");
+                send(nm_socket, &response, sizeof(Message), 0);
+                free_file_content(content);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Invalid index");
+                continue;
+            }
+            
+            // Write back to file
+            if (write_content_to_file(filepath, content) != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to write changes to file");
+                send(nm_socket, &response, sizeof(Message), 0);
+                free_file_content(content);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "File write failed");
+                continue;
+            }
+            
+            free_file_content(content);
+            
+            // Send success
+            response.type = MSG_WRITE_UPDATE_ACK;
+            snprintf(response.message, sizeof(response.message),
+                    "Word %d in sentence %d updated", msg.word_index, msg.sentence_number);
+            
+            log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", response.message);
+            send(nm_socket, &response, sizeof(Message), 0);
+            
+        } else if (msg.type == MSG_WRITE_RELEASE_LOCK) {
+            // Handle lock release (ETIRW)
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg),
+                     "Lock release request for file '%s', sentence %d by user '%s'",
+                     msg.filename, msg.sentence_number, msg.client_id);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+            response.filename[MAX_FILENAME_LENGTH - 1] = '\0';
+            response.sentence_number = msg.sentence_number;
+            
+            // Validate sentence number
+            if (msg.sentence_number < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Invalid sentence number: %d", msg.sentence_number);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Invalid sentence number");
+                continue;
+            }
+            
+            int release_result = release_sentence_lock(msg.filename,
+                                                       msg.sentence_number,
+                                                       msg.client_id);
+            
+            if (release_result == 0) {
+                response.type = MSG_WRITE_RELEASE_ACK;
+                snprintf(response.message, sizeof(response.message),
+                        "Lock released on sentence %d", msg.sentence_number);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "Lock released");
+            } else if (release_result == -2) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "You don't own the lock on sentence %d", msg.sentence_number);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Lock release denied");
+            } else {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to release lock on sentence %d", msg.sentence_number);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Lock release failed");
+            }
+            
+            send(nm_socket, &response, sizeof(Message), 0);
         }
     }
     
@@ -250,6 +473,21 @@ int verify_storage_path() {
             return -1;
         }
     }
+}
+
+// Periodic cleanup thread for expired locks
+void* lock_cleanup_thread(void* arg) {
+    (void)arg;  // Suppress unused parameter warning
+    
+    while (1) {
+        // Sleep for 60 seconds between cleanup cycles
+        sleep(60);
+        
+        // Clean up expired locks
+        cleanup_expired_locks();
+    }
+    
+    return NULL;
 }
 
 void print_menu() {
@@ -344,6 +582,11 @@ int main(int argc, char* argv[]) {
     log_message("STORAGE_SERVER", log_msg);
     log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", log_msg);
     
+    // Initialize lock manager for WRITE operations
+    init_lock_manager();
+    log_message("STORAGE_SERVER", "Lock manager initialized successfully");
+    log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", "Lock manager initialized successfully");
+    
     // For new servers, verify/create storage path before connecting
     // For reconnect, we need to get the path from NM first
     if (!is_reconnect) {
@@ -382,6 +625,18 @@ int main(int argc, char* argv[]) {
         exit(EXIT_FAILURE);
     }
     pthread_detach(nm_handler_thread);
+    
+    // Start periodic lock cleanup thread
+    pthread_t cleanup_thread;
+    if (pthread_create(&cleanup_thread, NULL, lock_cleanup_thread, NULL) != 0) {
+        log_error("STORAGE_SERVER", "Failed to create lock cleanup thread");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "WARNING", "Lock cleanup thread not started");
+        // Continue anyway - non-critical feature
+    } else {
+        pthread_detach(cleanup_thread);
+        log_message("STORAGE_SERVER", "Lock cleanup thread started (60 second interval)");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", "Lock cleanup thread started");
+    }
     
     log_message("STORAGE_SERVER", "Storage Server ready");
     log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", "Storage Server ready");

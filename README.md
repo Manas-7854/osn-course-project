@@ -65,6 +65,7 @@ To reconnect an existing client:
 - `CREATE <filename>` - Create a new file
 - `DELETE <filename>` - Delete a file (owner only)
 - `READ <filename>` - Read and display the complete contents of a file
+- `WRITE <filename> <sentence_number>` - Edit a file at the word level with sentence-level locking
 - `VIEW` - View files you own or have access to
 - `VIEW -a` - View all files in the system
 - `VIEW -l` - View files with detailed information (word count, owner, etc.)
@@ -105,6 +106,7 @@ To reconnect an existing client:
 ✅ **User Listing (LIST)** - View all registered users in the system
 ✅ **File Deletion (DELETE)** - Owners can delete their files from the system
 ✅ **File Reading (READ)** - All users can read and display complete file contents
+✅ **File Writing (WRITE)** - Word-level editing with sentence-level locking for concurrent collaboration
 
 ### Usage Examples
 
@@ -215,6 +217,136 @@ Hello, World!
 
 Alice> READ nonexistent.txt
 Error: File 'nonexistent.txt' not found
+```
+
+#### Writing to Files
+
+Users with write permission can edit files at the word level with sentence-level locking:
+
+```bash
+# Example 1: Writing to an EMPTY file (newly created)
+Alice> CREATE myfile.txt
+Success: File 'myfile.txt' created successfully on storage server 'SS1'
+
+# You can now write directly to the empty file!
+Alice> WRITE myfile.txt 0
+Requesting lock on sentence 0 of 'myfile.txt'...
+Lock acquired! You can now edit sentence 0.
+Enter word updates in format: <word_index> <content>
+Type 'ETIRW' when done.
+
+Alice> 0 Hello
+✓ Word 0 updated successfully
+Alice> 1 world
+✓ Word 1 updated successfully
+Alice> ETIRW
+
+Releasing lock...
+Lock released successfully.
+
+Summary: 2 word(s) updated in sentence 0 of 'myfile.txt'
+
+# The file now contains: "Hello world."
+
+# Example 2: Editing EXISTING content
+# (If file already has content, you can modify specific words)
+Alice> WRITE myfile.txt 0
+Requesting lock on sentence 0 of 'myfile.txt'...
+Lock acquired! You can now edit sentence 0.
+Enter word updates in format: <word_index> <content>
+Type 'ETIRW' when done.
+
+Alice> 0 Modified
+✓ Word 0 updated successfully
+
+Alice> 1 content
+✓ Word 1 updated successfully
+
+Alice> ETIRW
+Releasing lock...
+Lock released successfully.
+
+Summary: 2 word(s) updated in sentence 0 of 'myfile.txt'
+
+# Now the file contains: "Modified content. This is great. Testing works."
+
+Alice> READ myfile.txt
+
+=== Content of 'myfile.txt' ===
+Modified content. This is great. Testing works.
+=== End of file ===
+```
+
+**WRITE Features:**
+- **Empty File Support**: Can write to newly created empty files - words are added sequentially
+- **Sentence-Level Locking**: Only one user can edit a specific sentence at a time
+- **Concurrent Editing**: Multiple users can edit different sentences simultaneously
+- **Word-by-Word Precision**: Update individual words by their index within a sentence
+- **Automatic Lock Timeout**: Locks automatically expire after 5 minutes to prevent deadlocks
+- **Permission Control**: Only users with write access can edit files
+- **Sentence Delimiters**: Sentences are separated by `.` `!` `?` characters
+
+**Concurrent Editing Example:**
+```bash
+# Terminal 1 - Alice editing sentence 0
+Alice> WRITE myfile.txt 0
+Lock acquired! You can now edit sentence 0.
+Alice> 0 Updated
+✓ Word 0 updated successfully
+
+# Terminal 2 - Bob editing sentence 1 (simultaneously)
+Bob> WRITE myfile.txt 1
+Lock acquired! You can now edit sentence 1.
+Bob> 0 Modified
+✓ Word 0 updated successfully
+
+# Both users can edit different sentences at the same time!
+```
+
+**Lock Contention Example:**
+```bash
+# Terminal 1 - Alice has locked sentence 0
+Alice> WRITE myfile.txt 0
+Lock acquired! You can now edit sentence 0.
+
+# Terminal 2 - Bob tries to edit the same sentence
+Bob> WRITE myfile.txt 0
+Error: Sentence 0 is locked by user 'Alice'
+# Bob must wait until Alice releases the lock with ETIRW
+
+# After Alice finishes
+Alice> ETIRW
+Lock released successfully.
+
+# Now Bob can acquire the lock
+Bob> WRITE myfile.txt 0
+Lock acquired! You can now edit sentence 0.
+```
+
+**Error Handling:**
+```bash
+# Invalid sentence number (for files with content)
+Alice> WRITE myfile.txt 99
+Error: Invalid sentence number: 99 (file has 3 sentences)
+
+# Word indices beyond current count are automatically added
+# (Empty files and sentences now supported!)
+Alice> WRITE emptyfile.txt 0
+Lock acquired!
+Alice> 0 First
+✓ Word 0 updated successfully
+Alice> 1 word
+✓ Word 1 updated successfully
+Alice> ETIRW
+# Works! Empty files are now supported.
+
+# Permission denied
+Bob> WRITE alice_private.txt 0
+Error: You don't have write permission for file 'alice_private.txt'
+
+# Negative indices still rejected
+Alice> WRITE myfile.txt -1
+Error: Invalid sentence number: -1
 ```
 
 #### Error Handling
@@ -332,14 +464,10 @@ The system logs search performance:
 ### Features Not Yet Implemented
 
 The following features from the project specification are planned for future implementation:
-- READ operation (reading file contents)
-- WRITE operation (writing/editing files)
-- DELETE operation (deleting files)
 - ADDACCESS/REMACCESS (managing access rights)
 - EXEC operation (executing files)
 - STREAM operation (streaming content)
 - UNDO operation (reverting changes)
-- INFO operation (detailed file information)
 
 ### Project Structure
 

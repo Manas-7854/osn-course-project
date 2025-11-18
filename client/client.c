@@ -378,6 +378,173 @@ void handle_list_command() {
     }
 }
 
+void handle_write_command(char* filename, char* sentence_num_str) {
+    if (!filename || strlen(filename) == 0 || !sentence_num_str || strlen(sentence_num_str) == 0) {
+        printf("Error: Filename and sentence number are required\n");
+        printf("Usage: WRITE <filename> <sentence_number>\n");
+        printf("Example: WRITE myfile.txt 0\n");
+        return;
+    }
+    
+    int sentence_number = atoi(sentence_num_str);
+    
+    if (sentence_number < 0) {
+        printf("Error: Sentence number must be non-negative\n");
+        return;
+    }
+    
+    // Step 1: Request lock on sentence
+    printf("Requesting lock on sentence %d of '%s'...\n", sentence_number, filename);
+    
+    Message lock_msg;
+    memset(&lock_msg, 0, sizeof(Message));
+    lock_msg.type = MSG_WRITE_FILE;
+    strncpy(lock_msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(lock_msg.client_id, client_id, MAX_ID_LENGTH - 1);
+    lock_msg.sentence_number = sentence_number;
+    
+    if (send(nm_socket, &lock_msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send WRITE lock request");
+        printf("Error: Failed to send lock request to Name Server\n");
+        return;
+    }
+    
+    // Wait for lock response
+    Message lock_response;
+    int bytes = recv(nm_socket, &lock_response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive lock response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (lock_response.type == MSG_WRITE_LOCK_ACK) {
+        printf("Lock acquired! You can now edit sentence %d.\n", sentence_number);
+        printf("Enter word updates in format: <word_index> <content>\n");
+        printf("Type 'ETIRW' when done.\n\n");
+        
+        int update_count = 0;
+        char input_line[BUFFER_SIZE];
+        
+        // Step 2: Accept word updates
+        while (1) {
+            printf("Edit> ");
+            fflush(stdout);
+            
+            if (fgets(input_line, sizeof(input_line), stdin) == NULL) {
+                break;
+            }
+            
+            // Remove newline
+            input_line[strcspn(input_line, "\n")] = 0;
+            
+            // Check for empty input
+            if (strlen(input_line) == 0) {
+                continue;
+            }
+            
+            // Check for ETIRW command
+            if (strcmp(input_line, "ETIRW") == 0) {
+                break;
+            }
+            
+            // Parse word_index and content
+            char* word_index_str = strtok(input_line, " ");
+            char* word_content = strtok(NULL, "");  // Rest of the line
+            
+            if (!word_index_str || !word_content) {
+                printf("Error: Invalid format. Use: <word_index> <content>\n");
+                continue;
+            }
+            
+            // Trim leading spaces from content
+            while (*word_content == ' ') word_content++;
+            
+            int word_index = atoi(word_index_str);
+            
+            if (word_index < 0) {
+                printf("Error: Word index must be non-negative\n");
+                continue;
+            }
+            
+            // Send word update request
+            Message update_msg;
+            memset(&update_msg, 0, sizeof(Message));
+            update_msg.type = MSG_WRITE_UPDATE_WORD;
+            strncpy(update_msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+            strncpy(update_msg.client_id, client_id, MAX_ID_LENGTH - 1);
+            update_msg.sentence_number = sentence_number;
+            update_msg.word_index = word_index;
+            strncpy(update_msg.word_content, word_content, sizeof(update_msg.word_content) - 1);
+            
+            if (send(nm_socket, &update_msg, sizeof(Message), 0) < 0) {
+                log_error("CLIENT", "Failed to send word update request");
+                printf("Error: Failed to send update request\n");
+                continue;
+            }
+            
+            // Wait for update response
+            Message update_response;
+            int update_bytes = recv(nm_socket, &update_response, sizeof(Message), 0);
+            
+            if (update_bytes <= 0) {
+                log_error("CLIENT", "Failed to receive update response");
+                printf("Error: Connection to Name Server lost\n");
+                break;
+            }
+            
+            if (update_response.type == MSG_WRITE_UPDATE_ACK) {
+                printf("✓ Word %d updated\n", word_index);
+                update_count++;
+            } else if (update_response.type == MSG_ERROR) {
+                printf("Error: %s\n", update_response.message);
+            }
+        }
+        
+        // Step 3: Release lock
+        printf("\nReleasing lock...\n");
+        
+        Message release_msg;
+        memset(&release_msg, 0, sizeof(Message));
+        release_msg.type = MSG_WRITE_RELEASE_LOCK;
+        strncpy(release_msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+        strncpy(release_msg.client_id, client_id, MAX_ID_LENGTH - 1);
+        release_msg.sentence_number = sentence_number;
+        
+        if (send(nm_socket, &release_msg, sizeof(Message), 0) < 0) {
+            log_error("CLIENT", "Failed to send lock release request");
+            printf("Error: Failed to send lock release request\n");
+            return;
+        }
+        
+        // Wait for release response
+        Message release_response;
+        int release_bytes = recv(nm_socket, &release_response, sizeof(Message), 0);
+        
+        if (release_bytes <= 0) {
+            log_error("CLIENT", "Failed to receive release response");
+            printf("Error: Connection to Name Server lost\n");
+            return;
+        }
+        
+        if (release_response.type == MSG_WRITE_RELEASE_ACK) {
+            printf("Lock released successfully.\n");
+            printf("\nSummary: %d word(s) updated in sentence %d of '%s'\n", 
+                   update_count, sentence_number, filename);
+        } else if (release_response.type == MSG_ERROR) {
+            printf("Error releasing lock: %s\n", release_response.message);
+        }
+        
+    } else if (lock_response.type == MSG_WRITE_LOCK_DENIED) {
+        printf("Lock denied: %s\n", lock_response.message);
+    } else if (lock_response.type == MSG_WRITE_FILE_DENIED) {
+        printf("Permission denied: %s\n", lock_response.message);
+    } else if (lock_response.type == MSG_ERROR) {
+        printf("Error: %s\n", lock_response.message);
+    }
+}
+
 void print_menu() {
     printf("\n=== Docs++ Client Menu ===\n");
     printf("Client ID: %s\n", client_id);
@@ -386,6 +553,7 @@ void print_menu() {
     printf("  CREATE <filename>       - Create a new file\n");
     printf("  DELETE <filename>       - Delete a file (owner only)\n");
     printf("  READ <filename>         - Read and display file contents\n");
+    printf("  WRITE <filename> <sentence_num> - Edit a sentence word-by-word\n");
     printf("  VIEW [flags]            - View files (flags: -a for all, -l for details)\n");
     printf("  INFO <filename>         - Show detailed information about a file\n");
     printf("  LIST                    - List all registered users\n");
@@ -491,6 +659,18 @@ int main(int argc, char* argv[]) {
             // Trim leading spaces
             while (*filename == ' ') filename++;
             handle_read_command(filename);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "WRITE ", 6) == 0) {
+            char* args = command + 6;
+            // Trim leading spaces
+            while (*args == ' ') args++;
+            
+            // Parse filename and sentence number
+            char* filename = strtok(args, " ");
+            char* sentence_num = strtok(NULL, " ");
+            
+            handle_write_command(filename, sentence_num);
             printf("> ");
             fflush(stdout);
         } else if (strncmp(command, "VIEW", 4) == 0) {

@@ -695,6 +695,343 @@ void* handle_client(void* arg) {
                      cmd_msg.client_id, response.user_count);
             log_message("NM_SERVER", log_msg);
             log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+        } else if (cmd_msg.type == MSG_WRITE_FILE) {
+            // Handle WRITE FILE request (lock acquisition)
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            strncpy(response.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            response.sentence_number = cmd_msg.sentence_number;
+            
+            // Find the file using efficient search
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "WRITE request from '%s' for file '%s' - file not found", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            // Check write access
+            if (!has_file_access(&files[file_idx], cmd_msg.client_id, ACCESS_WRITE)) {
+                response.type = MSG_WRITE_FILE_DENIED;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: You don't have write permission for file '%s'", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "WRITE request from '%s' for file '%s' - permission denied", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "DENIED", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Find storage server
+            int ss_idx = -1;
+            for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
+                if (storage_servers[i].socket_fd > 0 && 
+                    strcmp(storage_servers[i].ss_id, files[file_idx].ss_id) == 0) {
+                    ss_idx = i;
+                    break;
+                }
+            }
+            
+            if (ss_idx == -1 || !storage_servers[ss_idx].active) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server for this file is not available");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "WRITE request from '%s' for file '%s' - storage server unavailable", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Forward lock request to storage server
+            Message ss_msg;
+            memset(&ss_msg, 0, sizeof(Message));
+            ss_msg.type = MSG_WRITE_LOCK_SENTENCE;
+            strncpy(ss_msg.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            strncpy(ss_msg.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            ss_msg.sentence_number = cmd_msg.sentence_number;
+            
+            if (send(storage_servers[ss_idx].socket_fd, &ss_msg, sizeof(Message), 0) < 0) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Failed to communicate with storage server");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                // Mark server as inactive
+                storage_servers[ss_idx].active = 0;
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "WRITE request from '%s' for file '%s' - SS communication failed", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Wait for lock response from SS
+            Message ss_response;
+            int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_response, sizeof(Message), 0);
+            
+            if (ss_bytes <= 0) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server failed to respond");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                storage_servers[ss_idx].active = 0;
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "WRITE request from '%s' for file '%s' - SS no response", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Forward SS response to client
+            send(client_socket, &ss_response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg),
+                     "WRITE lock request from '%s' for file '%s' sentence %d - %s",
+                     cmd_msg.client_id, cmd_msg.filename, cmd_msg.sentence_number,
+                     ss_response.type == MSG_WRITE_LOCK_ACK ? "granted" : "denied");
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", 
+                       ss_response.type == MSG_WRITE_LOCK_ACK ? "SUCCESS" : "DENIED", log_msg);
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
+            
+        } else if (cmd_msg.type == MSG_WRITE_UPDATE_WORD) {
+            // Forward word update to storage server
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "WRITE UPDATE from '%s' for file '%s' - file not found", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            // Find storage server
+            int ss_idx = -1;
+            for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
+                if (storage_servers[i].socket_fd > 0 && 
+                    strcmp(storage_servers[i].ss_id, files[file_idx].ss_id) == 0) {
+                    ss_idx = i;
+                    break;
+                }
+            }
+            
+            if (ss_idx != -1 && storage_servers[ss_idx].active) {
+                // Forward to SS
+                if (send(storage_servers[ss_idx].socket_fd, &cmd_msg, sizeof(Message), 0) < 0) {
+                    storage_servers[ss_idx].active = 0;
+                    
+                    Message response;
+                    memset(&response, 0, sizeof(Message));
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message), 
+                            "Error: Failed to communicate with storage server");
+                    send(client_socket, &response, sizeof(Message), 0);
+                    
+                    char log_msg[512];
+                    snprintf(log_msg, sizeof(log_msg), 
+                             "WRITE UPDATE from '%s' - SS communication failed", 
+                             cmd_msg.client_id);
+                    log_error("NM_SERVER", log_msg);
+                    log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                } else {
+                    // Wait for response and forward to client
+                    Message ss_response;
+                    int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_response, sizeof(Message), 0);
+                    
+                    if (ss_bytes > 0) {
+                        send(client_socket, &ss_response, sizeof(Message), 0);
+                        
+                        // Update last accessed time
+                        files[file_idx].last_accessed = time(NULL);
+                        
+                        char log_msg[512];
+                        snprintf(log_msg, sizeof(log_msg),
+                                 "WRITE UPDATE from '%s' for file '%s' sentence %d word %d - %s",
+                                 cmd_msg.client_id, cmd_msg.filename, 
+                                 cmd_msg.sentence_number, cmd_msg.word_index,
+                                 ss_response.type == MSG_WRITE_UPDATE_ACK ? "success" : "failed");
+                        log_message("NM_SERVER", log_msg);
+                        log_to_file(nm_log_file, "NM_SERVER", 
+                                   ss_response.type == MSG_WRITE_UPDATE_ACK ? "SUCCESS" : "ERROR", 
+                                   log_msg);
+                    } else {
+                        storage_servers[ss_idx].active = 0;
+                        
+                        Message response;
+                        memset(&response, 0, sizeof(Message));
+                        response.type = MSG_ERROR;
+                        snprintf(response.message, sizeof(response.message), 
+                                "Error: Storage server failed to respond");
+                        send(client_socket, &response, sizeof(Message), 0);
+                    }
+                }
+            } else {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server not available");
+                send(client_socket, &response, sizeof(Message), 0);
+            }
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
+            
+        } else if (cmd_msg.type == MSG_WRITE_RELEASE_LOCK) {
+            // Forward lock release to storage server
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "WRITE RELEASE from '%s' for file '%s' - file not found", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            // Find storage server
+            int ss_idx = -1;
+            for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
+                if (storage_servers[i].socket_fd > 0 && 
+                    strcmp(storage_servers[i].ss_id, files[file_idx].ss_id) == 0) {
+                    ss_idx = i;
+                    break;
+                }
+            }
+            
+            if (ss_idx != -1 && storage_servers[ss_idx].active) {
+                // Forward to SS
+                if (send(storage_servers[ss_idx].socket_fd, &cmd_msg, sizeof(Message), 0) < 0) {
+                    storage_servers[ss_idx].active = 0;
+                    
+                    Message response;
+                    memset(&response, 0, sizeof(Message));
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message), 
+                            "Error: Failed to communicate with storage server");
+                    send(client_socket, &response, sizeof(Message), 0);
+                    
+                    char log_msg[512];
+                    snprintf(log_msg, sizeof(log_msg), 
+                             "WRITE RELEASE from '%s' - SS communication failed", 
+                             cmd_msg.client_id);
+                    log_error("NM_SERVER", log_msg);
+                    log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                } else {
+                    // Wait for response and forward to client
+                    Message ss_response;
+                    int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_response, sizeof(Message), 0);
+                    
+                    if (ss_bytes > 0) {
+                        send(client_socket, &ss_response, sizeof(Message), 0);
+                        
+                        char log_msg[512];
+                        snprintf(log_msg, sizeof(log_msg),
+                                 "WRITE RELEASE from '%s' for file '%s' sentence %d - %s",
+                                 cmd_msg.client_id, cmd_msg.filename, cmd_msg.sentence_number,
+                                 ss_response.type == MSG_WRITE_RELEASE_ACK ? "success" : "failed");
+                        log_message("NM_SERVER", log_msg);
+                        log_to_file(nm_log_file, "NM_SERVER", 
+                                   ss_response.type == MSG_WRITE_RELEASE_ACK ? "SUCCESS" : "ERROR", 
+                                   log_msg);
+                    } else {
+                        storage_servers[ss_idx].active = 0;
+                        
+                        Message response;
+                        memset(&response, 0, sizeof(Message));
+                        response.type = MSG_ERROR;
+                        snprintf(response.message, sizeof(response.message), 
+                                "Error: Storage server failed to respond");
+                        send(client_socket, &response, sizeof(Message), 0);
+                    }
+                }
+            } else {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server not available");
+                send(client_socket, &response, sizeof(Message), 0);
+            }
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
         }
     }
     
