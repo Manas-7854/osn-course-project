@@ -63,10 +63,13 @@ To reconnect an existing client:
 
 #### Client Commands:
 - `CREATE <filename>` - Create a new file
+- `DELETE <filename>` - Delete a file (owner only)
 - `VIEW` - View files you own or have access to
 - `VIEW -a` - View all files in the system
 - `VIEW -l` - View files with detailed information (word count, owner, etc.)
 - `VIEW -al` - View all files with detailed information
+- `INFO <filename>` - Display detailed information about a specific file (size, access rights, timestamps, metadata)
+- `LIST` - List all registered users in the system
 - `help` - Show available commands
 - `status` - Show connection status
 - `exit` - Disconnect and exit
@@ -97,6 +100,9 @@ To reconnect an existing client:
 ✅ **Efficient File Search** - Trie data structure for O(m) file lookup (m = filename length)
 ✅ **Search Caching** - LRU cache for frequently accessed files with automatic invalidation
 ✅ **Performance Optimization** - Sub-millisecond file search times for cached entries
+✅ **File Information (INFO)** - Display detailed metadata for any file (size, timestamps, access rights)
+✅ **User Listing (LIST)** - View all registered users in the system
+✅ **File Deletion (DELETE)** - Owners can delete their files from the system
 
 ### Usage Examples
 
@@ -129,6 +135,56 @@ Bob> VIEW -a
 Files:
 --> myfile.txt
 --> anotherfile.txt
+```
+
+#### Getting File Information
+```bash
+Alice> INFO myfile.txt
+
+=== File Information: myfile.txt ===
+Owner:          Alice
+Storage Server: SS1
+File Size:      0 bytes
+Word Count:     0
+Character Count: 0
+Created:        2025-11-17 18:30:15
+Last Accessed:  2025-11-17 18:30:15
+
+Access Rights:
+  Owner:  Alice (full access)
+  No additional users with access
+
+Bob> INFO myfile.txt
+Error: Access denied to file 'myfile.txt'
+
+Alice> INFO nonexistent.txt
+Error: File 'nonexistent.txt' not found
+```
+
+#### Listing Users
+```bash
+Alice> LIST
+
+=== Registered Users (3) ===
+  1. Alice
+  2. Bob
+  3. Charlie
+```
+
+#### Deleting Files
+```bash
+Alice> DELETE myfile.txt
+Success: File 'myfile.txt' deleted successfully
+
+Alice> VIEW
+Files:
+--> anotherfile.txt
+
+Bob> DELETE anotherfile.txt
+Error: Only the owner can delete this file
+
+Alice> DELETE nonexistent.txt
+Error: File 'nonexistent.txt' not found
 ```
 
 #### Error Handling

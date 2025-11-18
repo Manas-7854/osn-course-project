@@ -42,7 +42,11 @@ typedef enum {
     MSG_VIEW_FILES,
     MSG_VIEW_FILES_RESPONSE,
     MSG_DELETE_FILE,
-    MSG_DELETE_FILE_ACK
+    MSG_DELETE_FILE_ACK,
+    MSG_INFO_FILE,
+    MSG_INFO_FILE_RESPONSE,
+    MSG_LIST_USERS,
+    MSG_LIST_USERS_RESPONSE
 } MessageType;
 
 // File Access Rights
@@ -87,12 +91,18 @@ typedef struct {
     char storage_path[MAX_PATH_LENGTH];
     int port;
     char message[BUFFER_SIZE];
+    int status;  // Generic status field (0 = failure, 1 = success)
     // For file operations
     char filename[MAX_FILENAME_LENGTH];
     char owner[MAX_USERNAME_LENGTH];
     ViewFlags view_flags;
     int file_count;
     FileMetadata files[10];  // For sending file metadata (reduced size)
+    // For INFO command
+    FileMetadata file_info;
+    // For LIST command
+    int user_count;
+    char user_list[100][MAX_USERNAME_LENGTH];  // List of usernames
 } Message;
 
 // Function Prototypes

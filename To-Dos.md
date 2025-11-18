@@ -37,33 +37,28 @@ A structured roadmap with completion tracking and implementation notes.
   - NM updates metadata  
   - SS creates the file physically  
 
-- [x] **User must be able to view the files**  
+- [] **User must be able to view the files**  (word count and character count is not working everything else is working)
   - NM returns list of all files currently present  
   - Filtered by access permissions (if applied)  
 
-- [x] **Efficient search (Trie or HashMap)**  
-  **HashMap approach:**  
-  - Key: filename  
-  - Value: list of SS hosting the file  
-  - O(1) exact search  
-
+- [x] **Efficient search (Trie)**  
   **Trie approach:**  
   - Supports prefix search  
   - Useful for autocomplete or fuzzy search  
 
-- [ ] **User must be able to get metadata (additional information)**  
+- [x] **User must be able to get metadata (additional information)**  
   - File owner  
   - File size  
   - Created at / modified at  
   - Permissions  
   - List of SS nodes containing replica  
 
-- [ ] **User must be able to delete the file (if authorized)**  
+- [x] **User must be able to delete the file (if authorized)**  
   - NM checks permissions  
   - NM instructs SS to delete  
   - NM removes file from metadata index  
 
-- [ ] **List users**  
+- [x] **List users**  
   - Return list of active and registered user IDs  
   - Include online/offline status  
 

@@ -139,6 +139,40 @@ void* handle_nm_messages(void* arg) {
                      msg.filename, msg.owner);
             log_message("STORAGE_SERVER", log_msg);
             log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
+        } else if (msg.type == MSG_DELETE_FILE) {
+            // Handle file deletion request
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            // Construct full file path
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            // Delete the file
+            if (unlink(filepath) == 0) {
+                // Send success acknowledgment
+                response.type = MSG_DELETE_FILE_ACK;
+                snprintf(response.message, sizeof(response.message), 
+                         "File '%s' deleted successfully", msg.filename);
+                send(nm_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "File '%s' deleted successfully", msg.filename);
+                log_message("STORAGE_SERVER", log_msg);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
+            } else {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Failed to delete file: %s", strerror(errno));
+                send(nm_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), "Failed to delete file '%s': %s", 
+                         msg.filename, strerror(errno));
+                log_error("STORAGE_SERVER", log_msg);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", log_msg);
+            }
         }
     }
     

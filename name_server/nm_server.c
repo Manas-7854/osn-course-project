@@ -714,6 +714,238 @@ void* handle_client(void* arg) {
             log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
             
             pthread_mutex_unlock(&files_mutex);
+        } else if (cmd_msg.type == MSG_DELETE_FILE) {
+            // Handle DELETE FILE request
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            strncpy(response.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            // Find the file using efficient search (handles its own locking)
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "DELETE request from '%s' for file '%s' - file not found", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            // Check if the user is the owner of the file
+            if (strcmp(files[file_idx].owner, cmd_msg.client_id) != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Only the owner can delete this file");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "DELETE request from '%s' for file '%s' - access denied (not owner)", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Find the storage server
+            int ss_idx = -1;
+            for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
+                if (storage_servers[i].socket_fd > 0 && 
+                    strcmp(storage_servers[i].ss_id, files[file_idx].ss_id) == 0) {
+                    ss_idx = i;
+                    break;
+                }
+            }
+            
+            if (ss_idx == -1 || !storage_servers[ss_idx].active) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server for this file is not available");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "DELETE request from '%s' for file '%s' - storage server unavailable", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Send delete request to storage server
+            Message ss_msg;
+            memset(&ss_msg, 0, sizeof(Message));
+            ss_msg.type = MSG_DELETE_FILE;
+            strncpy(ss_msg.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            if (send(storage_servers[ss_idx].socket_fd, &ss_msg, sizeof(Message), 0) < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Failed to communicate with storage server");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                // Mark server as inactive
+                storage_servers[ss_idx].active = 0;
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "DELETE request from '%s' for file '%s' - SS communication failed", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Wait for acknowledgment from storage server
+            Message ss_ack;
+            int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_ack, sizeof(Message), 0);
+            
+            if (ss_bytes <= 0 || ss_ack.type != MSG_DELETE_FILE_ACK) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server failed to delete file");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                if (ss_bytes <= 0) {
+                    storage_servers[ss_idx].active = 0;
+                }
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "DELETE request from '%s' for file '%s' - SS delete failed", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Remove file from metadata
+            char deleted_filename[MAX_FILENAME_LENGTH];
+            strncpy(deleted_filename, files[file_idx].filename, MAX_FILENAME_LENGTH - 1);
+            
+            // Remove from Trie
+            pthread_mutex_lock(&trie_mutex);
+            trie_delete(trie_root, deleted_filename);
+            pthread_mutex_unlock(&trie_mutex);
+            
+            // Remove from cache
+            pthread_mutex_lock(&cache_mutex);
+            cache_invalidate(deleted_filename);
+            pthread_mutex_unlock(&cache_mutex);
+            
+            // Remove from files array by shifting remaining files
+            for (int i = file_idx; i < file_count - 1; i++) {
+                files[i] = files[i + 1];
+            }
+            file_count--;
+            storage_servers[ss_idx].file_count--;
+            
+            // Send success response to client
+            response.type = MSG_DELETE_FILE_ACK;
+            snprintf(response.message, sizeof(response.message), 
+                    "Success: File '%s' deleted successfully", deleted_filename);
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "DELETE request from '%s' for file '%s' - success", 
+                     cmd_msg.client_id, deleted_filename);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
+            
+        } else if (cmd_msg.type == MSG_INFO_FILE) {
+            // Handle INFO FILE request
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            response.type = MSG_INFO_FILE_RESPONSE;
+            strncpy(response.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            strncpy(response.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            // Find the file using efficient search (handles its own locking)
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                response.status = 0;  // File not found
+                snprintf(response.message, sizeof(response.message), 
+                        "File '%s' not found", cmd_msg.filename);
+            } else {
+                // Lock only when accessing file data
+                pthread_mutex_lock(&files_mutex);
+                
+                // INFO is accessible to all users - no access check needed
+                response.status = 1;  // Success
+                response.file_info = files[file_idx];
+                snprintf(response.message, sizeof(response.message), 
+                        "File information retrieved successfully");
+                
+                pthread_mutex_unlock(&files_mutex);
+            }
+            
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "INFO request from '%s' for file '%s' - %s", 
+                     cmd_msg.client_id, cmd_msg.filename,
+                     response.status ? "success" : "failed");
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", 
+                       response.status ? "SUCCESS" : "FAILURE", log_msg);
+        } else if (cmd_msg.type == MSG_LIST_USERS) {
+            // Handle LIST USERS request
+            pthread_mutex_lock(&clients_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            response.type = MSG_LIST_USERS_RESPONSE;
+            strncpy(response.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            response.user_count = 0;
+            
+            // Collect all registered users
+            for (int i = 0; i < MAX_CLIENTS && response.user_count < 100; i++) {
+                if (clients[i].socket_fd > 0 && strlen(clients[i].client_id) > 0) {
+                    strncpy(response.user_list[response.user_count], 
+                           clients[i].client_id, MAX_USERNAME_LENGTH - 1);
+                    response.user_count++;
+                }
+            }
+            
+            pthread_mutex_unlock(&clients_mutex);
+            
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "LIST request from '%s' - returned %d users", 
+                     cmd_msg.client_id, response.user_count);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
         }
     }
     
