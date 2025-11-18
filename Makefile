@@ -24,8 +24,21 @@ $(COMMON_OBJ): $(COMMON_DIR)/common.c $(COMMON_DIR)/common.h
 	$(CC) $(CFLAGS) -c $(COMMON_DIR)/common.c -o $(COMMON_OBJ)
 
 # Name Server
-$(NM_SERVER): $(NM_DIR)/nm_server.c $(COMMON_OBJ)
-	$(CC) $(CFLAGS) $(NM_DIR)/nm_server.c $(COMMON_OBJ) -o $(NM_SERVER)
+NM_OBJS = $(NM_DIR)/nm_trie.o $(NM_DIR)/nm_cache.o $(NM_DIR)/nm_file_manager.o $(NM_DIR)/nm_server.o
+$(NM_SERVER): $(NM_DIR)/nm_server_main.c $(NM_OBJS) $(COMMON_OBJ)
+	$(CC) $(CFLAGS) $(NM_DIR)/nm_server_main.c $(NM_OBJS) $(COMMON_OBJ) -o $(NM_SERVER)
+
+$(NM_DIR)/nm_trie.o: $(NM_DIR)/nm_trie.c $(NM_DIR)/nm_trie.h $(COMMON_DIR)/common.h
+	$(CC) $(CFLAGS) -c $(NM_DIR)/nm_trie.c -o $(NM_DIR)/nm_trie.o
+
+$(NM_DIR)/nm_cache.o: $(NM_DIR)/nm_cache.c $(NM_DIR)/nm_cache.h $(COMMON_DIR)/common.h
+	$(CC) $(CFLAGS) -c $(NM_DIR)/nm_cache.c -o $(NM_DIR)/nm_cache.o
+
+$(NM_DIR)/nm_file_manager.o: $(NM_DIR)/nm_file_manager.c $(NM_DIR)/nm_file_manager.h $(NM_DIR)/nm_trie.h $(NM_DIR)/nm_cache.h $(COMMON_DIR)/common.h
+	$(CC) $(CFLAGS) -c $(NM_DIR)/nm_file_manager.c -o $(NM_DIR)/nm_file_manager.o
+
+$(NM_DIR)/nm_server.o: $(NM_DIR)/nm_server.c $(NM_DIR)/nm_file_manager.h $(NM_DIR)/nm_trie.h $(NM_DIR)/nm_cache.h $(COMMON_DIR)/common.h
+	$(CC) $(CFLAGS) -c $(NM_DIR)/nm_server.c -o $(NM_DIR)/nm_server.o
 
 # Client
 $(CLIENT): $(CLIENT_DIR)/client.c $(COMMON_OBJ)
@@ -41,7 +54,7 @@ client: $(CLIENT)
 storage_server: $(SS)
 
 clean:
-	rm -f $(COMMON_OBJ) $(NM_SERVER) $(CLIENT) $(SS)
+	rm -f $(COMMON_OBJ) $(NM_OBJS) $(NM_SERVER) $(CLIENT) $(SS)
 	rm -rf storage_ss*
 	rm -f *.log
 
