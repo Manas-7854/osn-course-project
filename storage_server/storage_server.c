@@ -173,6 +173,47 @@ void* handle_nm_messages(void* arg) {
                 log_error("STORAGE_SERVER", log_msg);
                 log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", log_msg);
             }
+        } else if (msg.type == MSG_READ_FILE) {
+            // Handle file read request
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            // Construct full file path
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            // Open and read the file
+            FILE* file = fopen(filepath, "r");
+            if (file == NULL) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Failed to open file: %s", strerror(errno));
+                send(nm_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), "Failed to read file '%s': %s", 
+                         msg.filename, strerror(errno));
+                log_error("STORAGE_SERVER", log_msg);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", log_msg);
+            } else {
+                // Read file content
+                size_t bytes_read = fread(response.message, 1, BUFFER_SIZE - 1, file);
+                response.message[bytes_read] = '\0';  // Null-terminate
+                fclose(file);
+                
+                // Send response with file content
+                response.type = MSG_READ_FILE_RESPONSE;
+                response.status = 1;
+                strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+                send(nm_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "File '%s' read successfully (%zu bytes)", 
+                         msg.filename, bytes_read);
+                log_message("STORAGE_SERVER", log_msg);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
+            }
         }
     }
     

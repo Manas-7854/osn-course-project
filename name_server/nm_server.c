@@ -879,6 +879,135 @@ void* handle_client(void* arg) {
             pthread_mutex_unlock(&ss_mutex);
             pthread_mutex_unlock(&files_mutex);
             
+        } else if (cmd_msg.type == MSG_READ_FILE) {
+            // Handle READ FILE request
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            strncpy(response.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            // Find the file using efficient search (handles its own locking)
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "READ request from '%s' for file '%s' - file not found", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            // Find the storage server
+            int ss_idx = -1;
+            for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
+                if (storage_servers[i].socket_fd > 0 && 
+                    strcmp(storage_servers[i].ss_id, files[file_idx].ss_id) == 0) {
+                    ss_idx = i;
+                    break;
+                }
+            }
+            
+            if (ss_idx == -1 || !storage_servers[ss_idx].active) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server for this file is not available");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "READ request from '%s' for file '%s' - storage server unavailable", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Send read request to storage server
+            Message ss_msg;
+            memset(&ss_msg, 0, sizeof(Message));
+            ss_msg.type = MSG_READ_FILE;
+            strncpy(ss_msg.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            if (send(storage_servers[ss_idx].socket_fd, &ss_msg, sizeof(Message), 0) < 0) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Failed to communicate with storage server");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                // Mark server as inactive
+                storage_servers[ss_idx].active = 0;
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "READ request from '%s' for file '%s' - SS communication failed", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Wait for response from storage server (contains file content)
+            Message ss_response;
+            int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_response, sizeof(Message), 0);
+            
+            if (ss_bytes <= 0 || ss_response.type != MSG_READ_FILE_RESPONSE) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server failed to read file");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                if (ss_bytes <= 0) {
+                    storage_servers[ss_idx].active = 0;
+                }
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "READ request from '%s' for file '%s' - SS read failed", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Update last accessed time
+            files[file_idx].last_accessed = time(NULL);
+            
+            // Forward the file content to client
+            send(client_socket, &ss_response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "READ request from '%s' for file '%s' - success", 
+                     cmd_msg.client_id, cmd_msg.filename);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
+            
         } else if (cmd_msg.type == MSG_INFO_FILE) {
             // Handle INFO FILE request
             Message response;

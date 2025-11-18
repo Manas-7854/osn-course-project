@@ -66,7 +66,7 @@ A structured roadmap with completion tracking and implementation notes.
 
 ### **Part 3: Reading and Streaming**
 
-- [ ] **Read contents of a specific file**  
+- [x] **Read contents of a specific file**  
   - Line-by-line or whole content fetch  
   - NM resolves which SS holds the file  
   - SS sends content  

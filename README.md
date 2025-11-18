@@ -64,6 +64,7 @@ To reconnect an existing client:
 #### Client Commands:
 - `CREATE <filename>` - Create a new file
 - `DELETE <filename>` - Delete a file (owner only)
+- `READ <filename>` - Read and display the complete contents of a file
 - `VIEW` - View files you own or have access to
 - `VIEW -a` - View all files in the system
 - `VIEW -l` - View files with detailed information (word count, owner, etc.)
@@ -103,6 +104,7 @@ To reconnect an existing client:
 ✅ **File Information (INFO)** - Display detailed metadata for any file (size, timestamps, access rights)
 ✅ **User Listing (LIST)** - View all registered users in the system
 ✅ **File Deletion (DELETE)** - Owners can delete their files from the system
+✅ **File Reading (READ)** - All users can read and display complete file contents
 
 ### Usage Examples
 
@@ -184,6 +186,34 @@ Bob> DELETE anotherfile.txt
 Error: Only the owner can delete this file
 
 Alice> DELETE nonexistent.txt
+Error: File 'nonexistent.txt' not found
+```
+
+#### Reading Files
+```bash
+# First, let's write some content to a file (using echo command on storage server)
+# In SS1 storage directory: echo "Hello, World!" > myfile.txt
+
+Alice> READ myfile.txt
+
+=== Content of 'myfile.txt' ===
+Hello, World!
+=== End of file ===
+
+Bob> READ myfile.txt
+
+=== Content of 'myfile.txt' ===
+Hello, World!
+=== End of file ===
+
+# All users can read any file
+Charlie> READ myfile.txt
+
+=== Content of 'myfile.txt' ===
+Hello, World!
+=== End of file ===
+
+Alice> READ nonexistent.txt
 Error: File 'nonexistent.txt' not found
 ```
 
