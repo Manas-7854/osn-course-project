@@ -1,0 +1,115 @@
+#ifndef COMMON_H
+#define COMMON_H
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <errno.h>
+#include <time.h>
+
+// Configuration
+#define NM_PORT 8080
+#define MAX_CLIENTS 100
+#define MAX_STORAGE_SERVERS 50
+#define BUFFER_SIZE 4096
+#define MAX_PATH_LENGTH 256
+#define MAX_ID_LENGTH 64
+#define MAX_FILENAME_LENGTH 256
+#define MAX_USERNAME_LENGTH 64
+#define MAX_FILES_PER_SS 1000
+#define MAX_ACCESS_USERS 50
+#define MAX_FILES_TOTAL 10000
+
+// Message Types
+typedef enum {
+    MSG_CLIENT_REGISTER,
+    MSG_CLIENT_REGISTER_ACK,
+    MSG_CLIENT_RECONNECT,
+    MSG_CLIENT_RECONNECT_ACK,
+    MSG_SS_REGISTER,
+    MSG_SS_REGISTER_ACK,
+    MSG_SS_RECONNECT,
+    MSG_SS_RECONNECT_ACK,
+    MSG_ERROR,
+    MSG_SUCCESS,
+    MSG_CREATE_FILE,
+    MSG_CREATE_FILE_ACK,
+    MSG_VIEW_FILES,
+    MSG_VIEW_FILES_RESPONSE,
+    MSG_DELETE_FILE,
+    MSG_DELETE_FILE_ACK,
+    MSG_READ_FILE,
+    MSG_READ_FILE_RESPONSE,
+    MSG_INFO_FILE,
+    MSG_INFO_FILE_RESPONSE,
+    MSG_LIST_USERS,
+    MSG_LIST_USERS_RESPONSE
+} MessageType;
+
+// File Access Rights
+typedef enum {
+    ACCESS_NONE = 0,
+    ACCESS_READ = 1,
+    ACCESS_WRITE = 2,
+    ACCESS_READ_WRITE = 3
+} AccessRights;
+
+// File Access Entry
+typedef struct {
+    char username[MAX_USERNAME_LENGTH];
+    AccessRights rights;
+} AccessEntry;
+
+// File Metadata
+typedef struct {
+    char filename[MAX_FILENAME_LENGTH];
+    char owner[MAX_USERNAME_LENGTH];
+    char ss_id[MAX_ID_LENGTH];  // Which storage server has this file
+    AccessEntry access_list[MAX_ACCESS_USERS];
+    int access_count;
+    time_t created_time;
+    time_t last_accessed;
+    long file_size;
+    int word_count;
+    int char_count;
+} FileMetadata;
+
+// View Flags
+typedef struct {
+    int show_all;      // -a flag
+    int show_details;  // -l flag
+} ViewFlags;
+
+// Message Structure
+typedef struct {
+    MessageType type;
+    char client_id[MAX_ID_LENGTH];
+    char ss_id[MAX_ID_LENGTH];
+    char storage_path[MAX_PATH_LENGTH];
+    int port;
+    char message[BUFFER_SIZE];
+    int status;  // Generic status field (0 = failure, 1 = success)
+    // For file operations
+    char filename[MAX_FILENAME_LENGTH];
+    char owner[MAX_USERNAME_LENGTH];
+    ViewFlags view_flags;
+    int file_count;
+    FileMetadata files[10];  // For sending file metadata (reduced size)
+    // For INFO command
+    FileMetadata file_info;
+    // For LIST command
+    int user_count;
+    char user_list[100][MAX_USERNAME_LENGTH];  // List of usernames
+} Message;
+
+// Function Prototypes
+void log_message(const char* component, const char* message);
+void log_error(const char* component, const char* error);
+void log_to_file(FILE* log_file, const char* component, const char* type, const char* message);
+
+#endif // COMMON_H

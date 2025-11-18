@@ -1,1 +1,381 @@
 [![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/0ek2UV58)
+
+# Docs++ - Distributed Document System
+
+## Building the System
+
+```bash
+make
+```
+
+This will compile all three components:
+- `nm_server` - Name Server
+- `docs_client` - Client
+- `ss_server` - Storage Server
+
+## Running the System
+
+### Step 1: Start the Name Server
+In terminal 1:
+```bash
+./nm_server
+```
+
+The Name Server will start and listen on port 8080. It creates a log file `nm_server.log`.
+
+### Step 2: Start Storage Servers
+In terminal 2 (first storage server):
+```bash
+./ss_server -new -id SS1 -path ./storage_ss1
+```
+
+In terminal 3 (second storage server):
+```bash
+./ss_server -new -id SS2 -path ./storage_ss2
+```
+
+To reconnect an existing storage server (only ID required):
+```bash
+./ss_server -reconnect -id SS1
+```
+
+Each storage server creates its own log file: `ss_<id>.log`
+
+### Step 3: Start Clients
+In terminal 4 (first client):
+```bash
+./docs_client -new -u Alice
+```
+
+In terminal 5 (second client):
+```bash
+./docs_client -new -u Bob
+```
+
+To reconnect an existing client:
+```bash
+./docs_client -reconnect -u Alice
+```
+
+**Note:** The `-u` flag specifies the username/client ID for the client connection.
+
+### Available Commands
+
+#### Client Commands:
+- `CREATE <filename>` - Create a new file
+- `DELETE <filename>` - Delete a file (owner only)
+- `READ <filename>` - Read and display the complete contents of a file
+- `VIEW` - View files you own or have access to
+- `VIEW -a` - View all files in the system
+- `VIEW -l` - View files with detailed information (word count, owner, etc.)
+- `VIEW -al` - View all files with detailed information
+- `INFO <filename>` - Display detailed information about a specific file (size, access rights, timestamps, metadata)
+- `LIST` - List all registered users in the system
+- `help` - Show available commands
+- `status` - Show connection status
+- `exit` - Disconnect and exit
+
+#### Storage Server Commands:
+- `help` - Show available commands
+- `status` - Show connection status and storage path
+- `exit` - Disconnect and exit
+
+### Current Features
+
+✅ Name Server initialization with logging
+✅ Multiple client connections with unique client IDs
+✅ Multiple storage server connections with unique IDs and storage paths
+✅ Client and Storage Server reconnection support
+✅ Duplicate ID/path detection with error messages
+✅ Connection management and logging
+✅ Timestamped logging for all components
+✅ Log files for Name Server and Storage Servers
+✅ **File Creation (CREATE)** - Users can create files, automatically distributed to available storage servers
+✅ **File Viewing (VIEW)** - Users can view files with various filters and display options
+✅ **Storage Capacity Management** - Maximum 1000 files per storage server
+✅ **Access Control Framework** - File ownership tracking (access control to be implemented)
+✅ **Error Handling** - Comprehensive error messages for all failure scenarios
+✅ **Active Server Tracking** - Only shows files from currently connected storage servers
+✅ **Automatic Failover** - If a storage server disconnects, file creation automatically tries next available server
+✅ **Disconnection Detection** - System detects when storage servers disconnect and marks them inactive
+✅ **Efficient File Search** - Trie data structure for O(m) file lookup (m = filename length)
+✅ **Search Caching** - LRU cache for frequently accessed files with automatic invalidation
+✅ **Performance Optimization** - Sub-millisecond file search times for cached entries
+✅ **File Information (INFO)** - Display detailed metadata for any file (size, timestamps, access rights)
+✅ **User Listing (LIST)** - View all registered users in the system
+✅ **File Deletion (DELETE)** - Owners can delete their files from the system
+✅ **File Reading (READ)** - All users can read and display complete file contents
+
+### Usage Examples
+
+#### Creating Files
+```bash
+Alice> CREATE myfile.txt
+Success: File 'myfile.txt' created successfully on storage server 'SS1'
+
+Alice> CREATE anotherfile.txt
+Success: File 'anotherfile.txt' created successfully on storage server 'SS1'
+```
+
+#### Viewing Files
+```bash
+Alice> VIEW
+Files:
+--> myfile.txt
+--> anotherfile.txt
+
+Alice> VIEW -l
+Filename                       Words      Chars      Last Access          Owner           Storage Server 
+=================================================================================================
+myfile.txt                     0          0          2025-11-17 18:30     Alice           SS1            
+anotherfile.txt                0          0          2025-11-17 18:31     Alice           SS1            
+
+Bob> VIEW
+No files found.
+
+Bob> VIEW -a
+Files:
+--> myfile.txt
+--> anotherfile.txt
+```
+
+#### Getting File Information
+```bash
+Alice> INFO myfile.txt
+
+=== File Information: myfile.txt ===
+Owner:          Alice
+Storage Server: SS1
+File Size:      0 bytes
+Word Count:     0
+Character Count: 0
+Created:        2025-11-17 18:30:15
+Last Accessed:  2025-11-17 18:30:15
+
+Access Rights:
+  Owner:  Alice (full access)
+  No additional users with access
+
+Bob> INFO myfile.txt
+Error: Access denied to file 'myfile.txt'
+
+Alice> INFO nonexistent.txt
+Error: File 'nonexistent.txt' not found
+```
+
+#### Listing Users
+```bash
+Alice> LIST
+
+=== Registered Users (3) ===
+  1. Alice
+  2. Bob
+  3. Charlie
+```
+
+#### Deleting Files
+```bash
+Alice> DELETE myfile.txt
+Success: File 'myfile.txt' deleted successfully
+
+Alice> VIEW
+Files:
+--> anotherfile.txt
+
+Bob> DELETE anotherfile.txt
+Error: Only the owner can delete this file
+
+Alice> DELETE nonexistent.txt
+Error: File 'nonexistent.txt' not found
+```
+
+#### Reading Files
+```bash
+# First, let's write some content to a file (using echo command on storage server)
+# In SS1 storage directory: echo "Hello, World!" > myfile.txt
+
+Alice> READ myfile.txt
+
+=== Content of 'myfile.txt' ===
+Hello, World!
+=== End of file ===
+
+Bob> READ myfile.txt
+
+=== Content of 'myfile.txt' ===
+Hello, World!
+=== End of file ===
+
+# All users can read any file
+Charlie> READ myfile.txt
+
+=== Content of 'myfile.txt' ===
+Hello, World!
+=== End of file ===
+
+Alice> READ nonexistent.txt
+Error: File 'nonexistent.txt' not found
+```
+
+#### Error Handling
+```bash
+Alice> CREATE myfile.txt
+Error: File 'myfile.txt' already exists
+
+# If no storage servers are running
+Alice> CREATE newfile.txt
+Error: No storage servers available
+
+# If all storage servers are at capacity (1000 files each)
+Alice> CREATE yetanotherfile.txt
+Error: All active storage servers failed to create file or are at full capacity
+```
+
+### Storage Server Connection Behavior
+
+#### Disconnection Handling
+When a storage server disconnects:
+- The Name Server automatically detects the disconnection
+- The storage server is marked as **inactive**
+- Files stored on that server will **not appear** in VIEW commands
+- New files will **not be created** on that server
+- File creation automatically tries the next available active server
+
+Example:
+```bash
+# With SS1 and SS2 connected
+Alice> CREATE file1.txt
+Success: File 'file1.txt' created successfully on storage server 'SS1'
+
+Alice> VIEW
+Files:
+--> file1.txt
+
+# Now SS1 disconnects (Ctrl+C on SS1 terminal)
+
+Alice> VIEW
+No files found.  # file1.txt not shown because SS1 is disconnected
+
+Alice> CREATE file2.txt
+Success: File 'file2.txt' created successfully on storage server 'SS2'
+# Automatically used SS2 instead
+```
+
+#### Reconnection
+When a storage server reconnects:
+- Use `-reconnect` flag with the same ID
+- The server is marked as **active** again
+- Files stored on that server will **reappear** in VIEW commands
+- The server can store new files again
+
+Example:
+```bash
+# In SS1 terminal (after disconnection)
+./ss_server -reconnect -id SS1
+
+# Now in client
+Alice> VIEW
+Files:
+--> file1.txt  # file1.txt is visible again
+--> file2.txt
+```
+
+### Efficient File Search Implementation
+
+The Name Server implements a **Trie (prefix tree)** data structure combined with an **LRU cache** for efficient file lookups:
+
+#### Search Performance
+- **Trie Search**: O(m) time complexity where m = filename length (vs O(n) linear search)
+- **Cache Hit**: O(1) constant time for recently accessed files
+- **Memory Efficient**: Shared prefixes reduce memory overhead
+
+#### Three-Tier Search Strategy
+1. **Cache Lookup** (Fastest): Check if file is in the 50-entry LRU cache
+2. **Trie Search** (Fast): Search in Trie if not cached
+3. **Linear Fallback** (Rare): Only used if Trie is out of sync
+
+#### Cache Management
+- **Size**: 50 most recently accessed files
+- **Eviction**: Least Recently Used (LRU) policy
+- **Auto-Invalidation**: Cache entries invalidated when files are deleted
+- **Thread-Safe**: Protected by mutex for concurrent access
+
+#### Example Performance
+```bash
+# First access - Trie search
+Alice> CREATE bigfile.txt
+[Trie insert: O(m)]
+
+# Subsequent accesses - Cache hit
+Alice> VIEW
+[Cache hit: O(1) - file found instantly]
+
+# After 50 other files accessed
+Alice> VIEW
+[Cache miss, Trie hit: O(m) - file found from Trie]
+```
+
+#### Logging
+The system logs search performance:
+- "Cache hit for file: filename" - File found in cache
+- "Trie hit for file: filename" - File found in Trie
+- "Linear search fallback for file: filename" - Rare fallback case
+
+### Configuration Limits
+
+- Maximum files per storage server: 1,000
+- Maximum total files in system: 10,000
+- Maximum storage servers: 50
+- Maximum concurrent clients: 100
+- Maximum users with access per file: 50
+
+### Features Not Yet Implemented
+
+The following features from the project specification are planned for future implementation:
+- READ operation (reading file contents)
+- WRITE operation (writing/editing files)
+- DELETE operation (deleting files)
+- ADDACCESS/REMACCESS (managing access rights)
+- EXEC operation (executing files)
+- STREAM operation (streaming content)
+- UNDO operation (reverting changes)
+- INFO operation (detailed file information)
+
+### Project Structure
+
+```
+.
+├── common/              # Shared code and headers
+│   ├── common.h        # Common definitions and message types
+│   └── common.c        # Logging utilities
+├── name_server/        # Name Server implementation
+│   └── nm_server.c     # Main NM server code
+├── client/             # Client implementation
+│   └── client.c        # Client code
+├── storage_server/     # Storage Server implementation
+│   └── storage_server.c # Storage server code
+├── Makefile            # Build configuration
+└── README.md           # This file
+```
+
+## Cleaning Up
+
+To remove all compiled files:
+```bash
+make clean
+```
+
+## Troubleshooting
+
+**Port already in use:**
+If you get a "bind: Address already in use" error, make sure no other Name Server is running:
+```bash
+pkill nm_server
+```
+
+**Connection refused:**
+Make sure the Name Server is running before starting clients or storage servers.
+
+**Duplicate ID error:**
+If you see "Client/Storage Server with this ID already exists", use a different ID or use `-reconnect` flag.
+

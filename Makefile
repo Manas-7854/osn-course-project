@@ -1,37 +1,67 @@
-# Compiler and flags
+# Makefile for Docs++ Project
+
 CC = gcc
 CFLAGS = -Wall -Wextra -pthread -g
-LDFLAGS = -pthread
-
-# Directories
 COMMON_DIR = common
+CLIENT_DIR = client
 NM_DIR = name_server
+SS_DIR = storage_server
 
-# Common object files
-COMMON_OBJS = $(COMMON_DIR)/errors.o $(COMMON_DIR)/logging.o $(COMMON_DIR)/hashmap.o
+# Object files
+COMMON_OBJ = $(COMMON_DIR)/common.o
+
+# Executables
+NM_SERVER = nm_server
+CLIENT = docs_client
+SS = ss_server
+
+.PHONY: all clean client nm_server storage_server
+
+all: $(NM_SERVER) $(CLIENT) $(SS)
+
+# Common object
+$(COMMON_OBJ): $(COMMON_DIR)/common.c $(COMMON_DIR)/common.h
+	$(CC) $(CFLAGS) -c $(COMMON_DIR)/common.c -o $(COMMON_OBJ)
 
 # Name Server
-NM_OBJS = $(NM_DIR)/main.o $(NM_DIR)/nm_server.o $(NM_DIR)/ss_manager.o
-NM_TARGET = nm_server
+$(NM_SERVER): $(NM_DIR)/nm_server.c $(COMMON_OBJ)
+	$(CC) $(CFLAGS) $(NM_DIR)/nm_server.c $(COMMON_OBJ) -o $(NM_SERVER)
 
-# Default target
-all: $(NM_TARGET)
+# Client
+$(CLIENT): $(CLIENT_DIR)/client.c $(COMMON_OBJ)
+	$(CC) $(CFLAGS) $(CLIENT_DIR)/client.c $(COMMON_OBJ) -o $(CLIENT)
 
-# Name Server
-$(NM_TARGET): $(NM_OBJS) $(COMMON_OBJS)
-	$(CC) $(LDFLAGS) -o $@ $^
+# Storage Server
+$(SS): $(SS_DIR)/storage_server.c $(COMMON_OBJ)
+	$(CC) $(CFLAGS) $(SS_DIR)/storage_server.c $(COMMON_OBJ) -o $(SS)
 
-# Object file rules
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+# Individual targets
+nm_server: $(NM_SERVER)
+client: $(CLIENT)
+storage_server: $(SS)
 
-# Clean
 clean:
-	rm -f $(COMMON_OBJS) $(NM_OBJS) $(NM_TARGET)
+	rm -f $(COMMON_OBJ) $(NM_SERVER) $(CLIENT) $(SS)
+	rm -rf storage_ss*
 	rm -f *.log
 
-run: $(NM_TARGET)
-	./$(NM_TARGET)
-
-# Phony targets
-.PHONY: all clean run
+help:
+	@echo "Docs++ Build System"
+	@echo "==================="
+	@echo "Targets:"
+	@echo "  all            - Build all components (default)"
+	@echo "  nm_server      - Build Name Server only"
+	@echo "  client         - Build Client only"
+	@echo "  storage_server - Build Storage Server only"
+	@echo "  clean          - Remove all build artifacts"
+	@echo "  help           - Show this help message"
+	@echo ""
+	@echo "Usage Examples:"
+	@echo "  make"
+	@echo "  make clean"
+	@echo "  make nm_server"
+	@echo ""
+	@echo "Running the system:"
+	@echo "  1. Start Name Server:        ./nm_server"
+	@echo "  2. Start Storage Server:     ./ss_server -id SS1 -path ./storage_ss1"
+	@echo "  3. Start Client:             ./docs_client -u Alice"
