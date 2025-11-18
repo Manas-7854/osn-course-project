@@ -153,3 +153,8 @@ A structured roadmap with completion tracking and implementation notes.
   - Automatic failover  
   - Heartbeat monitoring  
   - NM detects dead SS and reroutes clients  
+
+## errors
+- [ ] Fix second user printing problems
+  - VIEW -a -l should give all files, only gives files created by second user
+  - VIEW is inconsistent

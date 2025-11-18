@@ -7,7 +7,7 @@
 # Executables
 nm_server
 ss_server
-
+docs_client
 
 # Log files
 *.log
