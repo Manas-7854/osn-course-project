@@ -19,6 +19,11 @@
 #define BUFFER_SIZE 4096
 #define MAX_PATH_LENGTH 256
 #define MAX_ID_LENGTH 64
+#define MAX_FILENAME_LENGTH 256
+#define MAX_USERNAME_LENGTH 64
+#define MAX_FILES_PER_SS 1000
+#define MAX_ACCESS_USERS 50
+#define MAX_FILES_TOTAL 10000
 
 // Message Types
 typedef enum {
@@ -31,8 +36,48 @@ typedef enum {
     MSG_SS_RECONNECT,
     MSG_SS_RECONNECT_ACK,
     MSG_ERROR,
-    MSG_SUCCESS
+    MSG_SUCCESS,
+    MSG_CREATE_FILE,
+    MSG_CREATE_FILE_ACK,
+    MSG_VIEW_FILES,
+    MSG_VIEW_FILES_RESPONSE,
+    MSG_DELETE_FILE,
+    MSG_DELETE_FILE_ACK
 } MessageType;
+
+// File Access Rights
+typedef enum {
+    ACCESS_NONE = 0,
+    ACCESS_READ = 1,
+    ACCESS_WRITE = 2,
+    ACCESS_READ_WRITE = 3
+} AccessRights;
+
+// File Access Entry
+typedef struct {
+    char username[MAX_USERNAME_LENGTH];
+    AccessRights rights;
+} AccessEntry;
+
+// File Metadata
+typedef struct {
+    char filename[MAX_FILENAME_LENGTH];
+    char owner[MAX_USERNAME_LENGTH];
+    char ss_id[MAX_ID_LENGTH];  // Which storage server has this file
+    AccessEntry access_list[MAX_ACCESS_USERS];
+    int access_count;
+    time_t created_time;
+    time_t last_accessed;
+    long file_size;
+    int word_count;
+    int char_count;
+} FileMetadata;
+
+// View Flags
+typedef struct {
+    int show_all;      // -a flag
+    int show_details;  // -l flag
+} ViewFlags;
 
 // Message Structure
 typedef struct {
@@ -42,6 +87,12 @@ typedef struct {
     char storage_path[MAX_PATH_LENGTH];
     int port;
     char message[BUFFER_SIZE];
+    // For file operations
+    char filename[MAX_FILENAME_LENGTH];
+    char owner[MAX_USERNAME_LENGTH];
+    ViewFlags view_flags;
+    int file_count;
+    FileMetadata files[10];  // For sending file metadata (reduced size)
 } Message;
 
 // Function Prototypes

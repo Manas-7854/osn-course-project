@@ -88,6 +88,63 @@ int connect_to_name_server() {
     return -1;
 }
 
+void* handle_nm_messages(void* arg) {
+    (void)arg;  // Suppress unused parameter warning
+    while (1) {
+        Message msg;
+        int bytes = recv(nm_socket, &msg, sizeof(Message), 0);
+        
+        if (bytes <= 0) {
+            log_error("STORAGE_SERVER", "Connection to Name Server lost");
+            log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Connection to Name Server lost");
+            break;
+        }
+        
+        if (msg.type == MSG_CREATE_FILE) {
+            // Handle file creation request
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            // Construct full file path
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            // Create the file
+            FILE* file = fopen(filepath, "w");
+            if (file == NULL) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Failed to create file: %s", strerror(errno));
+                send(nm_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), "Failed to create file '%s': %s", 
+                         msg.filename, strerror(errno));
+                log_error("STORAGE_SERVER", log_msg);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            fclose(file);
+            
+            // Send success acknowledgment
+            response.type = MSG_CREATE_FILE_ACK;
+            snprintf(response.message, sizeof(response.message), 
+                     "File '%s' created successfully", msg.filename);
+            send(nm_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "File '%s' created successfully for owner '%s'", 
+                     msg.filename, msg.owner);
+            log_message("STORAGE_SERVER", log_msg);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
+        }
+    }
+    
+    return NULL;
+}
+
 int verify_storage_path() {
     struct stat st;
     
@@ -240,6 +297,16 @@ int main(int argc, char* argv[]) {
             exit(EXIT_FAILURE);
         }
     }
+    
+    // Start thread to handle messages from Name Server
+    pthread_t nm_handler_thread;
+    if (pthread_create(&nm_handler_thread, NULL, handle_nm_messages, NULL) != 0) {
+        log_error("STORAGE_SERVER", "Failed to create NM message handler thread");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to create NM message handler thread");
+        if (ss_log_file) fclose(ss_log_file);
+        exit(EXIT_FAILURE);
+    }
+    pthread_detach(nm_handler_thread);
     
     log_message("STORAGE_SERVER", "Storage Server ready");
     log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", "Storage Server ready");
