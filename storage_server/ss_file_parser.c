@@ -145,18 +145,13 @@ FileContent* parse_file_to_sentences(const char* filepath) {
                 continue;
             }
             
-            // Find word end
+            // Find word end (do NOT include delimiter in word)
             char* word_end = word_start;
             while (word_end < sent_end && !is_whitespace(*word_end) && !is_delimiter(*word_end)) {
                 word_end++;
             }
             
-            // Check if delimiter is attached to word
-            if (word_end < sent_end && is_delimiter(*word_end)) {
-                word_end++;
-            }
-            
-            // Extract word
+            // Extract word (WITHOUT delimiter)
             int word_len = word_end - word_start;
             if (word_len > 0 && sentence->word_count < MAX_WORDS_PER_SENTENCE) {
                 char* word = malloc(word_len + 1);
@@ -165,6 +160,11 @@ FileContent* parse_file_to_sentences(const char* filepath) {
                     word[word_len] = '\0';
                     sentence->words[sentence->word_count++] = word;
                 }
+            }
+            
+            // Skip any delimiters after the word
+            while (word_end < sent_end && is_delimiter(*word_end)) {
+                word_end++;
             }
             
             word_start = word_end;
@@ -257,6 +257,52 @@ int add_word_to_sentence(FileContent* content, int sentence_num, const char* wor
     }
     
     sentence->word_count++;
+    return 0;
+}
+
+/**
+ * Add a new sentence to file content
+ * 
+ * @param content   The parsed file content structure
+ * @param delimiter The delimiter for the new sentence ('.', '!', or '?')
+ * 
+ * @return 0 on success, -1 on failure
+ * 
+ * This function adds a new empty sentence to the end of the file content.
+ * The new sentence will have no words initially. Words can be added to it
+ * using add_word_to_sentence() or update_word_in_sentence().
+ * 
+ * This is useful for dynamically growing files by adding new sentences
+ * without manually editing the file outside the WRITE system.
+ */
+int add_sentence_to_content(FileContent* content, char delimiter) {
+    // Validate input
+    if (!content) {
+        return -1;
+    }
+    
+    // Validate delimiter
+    if (delimiter != '.' && delimiter != '!' && delimiter != '?') {
+        delimiter = '.';  // Default to period
+    }
+    
+    // Reallocate sentences array to accommodate new sentence
+    Sentence* new_sentences = realloc(content->sentences, 
+                                     sizeof(Sentence) * (content->sentence_count + 1));
+    if (!new_sentences) {
+        return -1;  // Memory allocation failed
+    }
+    
+    content->sentences = new_sentences;
+    
+    // Initialize the new sentence
+    Sentence* new_sentence = &content->sentences[content->sentence_count];
+    new_sentence->words = NULL;
+    new_sentence->word_count = 0;
+    new_sentence->delimiter = delimiter;
+    
+    content->sentence_count++;
+    
     return 0;
 }
 
@@ -388,24 +434,23 @@ int write_content_to_file(const char* filepath, FileContent* content) {
     for (int i = 0; i < content->sentence_count; i++) {
         Sentence* sentence = &content->sentences[i];
         
-        // Write words
+        // Write words with spaces between them
         for (int j = 0; j < sentence->word_count; j++) {
             if (j > 0) {
-                // Check if previous word ended with delimiter
-                int prev_len = strlen(sentence->words[j-1]);
-                if (prev_len > 0 && !is_delimiter(sentence->words[j-1][prev_len-1])) {
-                    fprintf(file, " ");
-                }
+                fprintf(file, " ");
             }
             fprintf(file, "%s", sentence->words[j]);
         }
         
-        // Add delimiter if not already in last word
+        // Add delimiter at the end of sentence (if not already present in last word)
         if (sentence->word_count > 0) {
             int last_len = strlen(sentence->words[sentence->word_count - 1]);
             if (last_len == 0 || !is_delimiter(sentence->words[sentence->word_count - 1][last_len - 1])) {
                 fprintf(file, "%c", sentence->delimiter);
             }
+        } else {
+            // Empty sentence, just write delimiter
+            fprintf(file, "%c", sentence->delimiter);
         }
         
         // Add space between sentences (except last one)

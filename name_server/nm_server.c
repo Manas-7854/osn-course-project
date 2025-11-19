@@ -961,6 +961,101 @@ void* handle_client(void* arg) {
             pthread_mutex_unlock(&ss_mutex);
             pthread_mutex_unlock(&files_mutex);
             
+        } else if (cmd_msg.type == MSG_WRITE_ADD_SENTENCE) {
+            // Forward add sentence request to storage server
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "ADD_SENTENCE from '%s' for file '%s' - file not found", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            // Find storage server
+            int ss_idx = -1;
+            for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
+                if (storage_servers[i].socket_fd > 0 && 
+                    strcmp(storage_servers[i].ss_id, files[file_idx].ss_id) == 0) {
+                    ss_idx = i;
+                    break;
+                }
+            }
+            
+            if (ss_idx != -1 && storage_servers[ss_idx].active) {
+                // Forward to SS
+                if (send(storage_servers[ss_idx].socket_fd, &cmd_msg, sizeof(Message), 0) < 0) {
+                    storage_servers[ss_idx].active = 0;
+                    
+                    Message response;
+                    memset(&response, 0, sizeof(Message));
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message), 
+                            "Error: Failed to communicate with storage server");
+                    send(client_socket, &response, sizeof(Message), 0);
+                    
+                    char log_msg[512];
+                    snprintf(log_msg, sizeof(log_msg), 
+                             "ADD_SENTENCE from '%s' - SS communication failed", 
+                             cmd_msg.client_id);
+                    log_error("NM_SERVER", log_msg);
+                    log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                } else {
+                    // Wait for response and forward to client
+                    Message ss_response;
+                    int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_response, sizeof(Message), 0);
+                    
+                    if (ss_bytes > 0) {
+                        send(client_socket, &ss_response, sizeof(Message), 0);
+                        
+                        // Update last accessed time
+                        files[file_idx].last_accessed = time(NULL);
+                        
+                        char log_msg[512];
+                        snprintf(log_msg, sizeof(log_msg),
+                                 "ADD_SENTENCE from '%s' for file '%s' with delimiter '%c' - %s",
+                                 cmd_msg.client_id, cmd_msg.filename, cmd_msg.delimiter,
+                                 ss_response.type == MSG_WRITE_ADD_SENTENCE_ACK ? "success" : "failed");
+                        log_message("NM_SERVER", log_msg);
+                        log_to_file(nm_log_file, "NM_SERVER", 
+                                   ss_response.type == MSG_WRITE_ADD_SENTENCE_ACK ? "SUCCESS" : "ERROR", 
+                                   log_msg);
+                    } else {
+                        storage_servers[ss_idx].active = 0;
+                        
+                        Message response;
+                        memset(&response, 0, sizeof(Message));
+                        response.type = MSG_ERROR;
+                        snprintf(response.message, sizeof(response.message), 
+                                "Error: Storage server failed to respond");
+                        send(client_socket, &response, sizeof(Message), 0);
+                    }
+                }
+            } else {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server not available");
+                send(client_socket, &response, sizeof(Message), 0);
+            }
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
+            
         } else if (cmd_msg.type == MSG_WRITE_RELEASE_LOCK) {
             // Forward lock release to storage server
             int file_idx = find_file_efficient(cmd_msg.filename);

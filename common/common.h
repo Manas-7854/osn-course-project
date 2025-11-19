@@ -59,6 +59,8 @@ typedef enum {
     MSG_WRITE_LOCK_DENIED,       // SS → NM: Lock unavailable (already locked)
     MSG_WRITE_UPDATE_WORD,       // Client → NM → SS: Update word
     MSG_WRITE_UPDATE_ACK,        // SS → NM → Client: Update successful
+    MSG_WRITE_ADD_SENTENCE,      // Client → NM → SS: Add new sentence
+    MSG_WRITE_ADD_SENTENCE_ACK,  // SS → NM → Client: Sentence added
     MSG_WRITE_RELEASE_LOCK,      // Client → NM → SS: Release lock (ETIRW)
     MSG_WRITE_RELEASE_ACK,       // SS → NM → Client: Lock released
     // STREAM operation messages
@@ -156,6 +158,7 @@ typedef struct {
     int sentence_number;                    // Which sentence to edit
     int word_index;                         // Which word in sentence
     char word_content[256];                 // New word content
+    char delimiter;                         // Sentence delimiter ('.', '!', '?')
     int lock_status;                        // 0=unlocked, 1=locked
     char locked_by[MAX_USERNAME_LENGTH];   // Who has the lock
     int sentence_count;                     // Total sentences in file

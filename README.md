@@ -68,6 +68,7 @@ To reconnect an existing client:
 - `STREAM <filename>` - Stream file contents word-by-word with 0.1s delay between words
 - `EXEC <filename>` - Execute file contents as shell commands on the name server
 - `WRITE <filename> <sentence_number>` - Edit a file at the word level with sentence-level locking
+- `ADD_SENTENCE <filename> [delimiter]` - Add a new sentence to a file (delimiter: `.` `!` `?`)
 - `VIEW` - View files you own or have access to
 - `VIEW -a` - View all files in the system
 - `VIEW -l` - View files with detailed information (word count, owner, etc.)
@@ -290,6 +291,7 @@ Modified content. This is great. Testing works.
 
 **WRITE Features:**
 - **Empty File Support**: Can write to newly created empty files - words are added sequentially
+- **Add New Sentences**: Use `ADD_SENTENCE` command to dynamically add new sentences to files
 - **Sentence-Level Locking**: Only one user can edit a specific sentence at a time
 - **Concurrent Editing**: Multiple users can edit different sentences simultaneously
 - **Word-by-Word Precision**: Update individual words by their index within a sentence
@@ -359,6 +361,71 @@ Error: You don't have write permission for file 'alice_private.txt'
 Alice> WRITE myfile.txt -1
 Error: Invalid sentence number: -1
 ```
+
+### Adding New Sentences (ADD_SENTENCE)
+
+You can dynamically add new sentences to existing files using the `ADD_SENTENCE` command:
+
+```bash
+# Create a file and add first sentence
+Alice> CREATE story.txt
+Alice> WRITE story.txt 0
+Edit> 0 Once
+Edit> 1 upon
+Edit> 2 a
+Edit> 3 time.
+Edit> ETIRW
+
+# Add a second sentence with period delimiter
+Alice> ADD_SENTENCE story.txt .
+✓ New sentence added successfully!
+  Sentence number: 1
+  Delimiter: '.'
+You can now use WRITE to edit this sentence:
+  WRITE story.txt 1
+
+# Write to the new sentence
+Alice> WRITE story.txt 1
+Edit> 0 There
+Edit> 1 was
+Edit> 2 a
+Edit> 3 kingdom.
+Edit> ETIRW
+
+# Add a sentence with exclamation mark
+Alice> ADD_SENTENCE story.txt !
+✓ New sentence added successfully!
+  Sentence number: 2
+
+Alice> WRITE story.txt 2
+Edit> 0 What
+Edit> 1 an
+Edit> 2 adventure!
+Edit> ETIRW
+
+# Add a sentence with question mark
+Alice> ADD_SENTENCE story.txt ?
+✓ New sentence added successfully!
+  Sentence number: 3
+
+Alice> WRITE story.txt 3
+Edit> 0 Will
+Edit> 1 they
+Edit> 2 succeed?
+Edit> ETIRW
+
+# Read the complete story
+Alice> READ story.txt
+File Content:
+Once upon a time. There was a kingdom. What an adventure! Will they succeed?
+```
+
+**ADD_SENTENCE Features:**
+- **Dynamic Growth**: Add new sentences without manually editing the file
+- **Custom Delimiters**: Choose between period (`.`), exclamation (`!`), or question mark (`?`)
+- **Seamless Integration**: New sentences can be edited immediately with WRITE
+- **Returns Sentence Number**: Tells you the index of the newly added sentence
+- **Default Delimiter**: If no delimiter specified, defaults to period (`.`)
 
 #### Error Handling
 ```bash

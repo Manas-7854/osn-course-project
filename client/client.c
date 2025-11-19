@@ -730,6 +730,67 @@ void handle_write_command(char* filename, char* sentence_num_str) {
     }
 }
 
+void handle_add_sentence_command(char* filename, char delimiter_str) {
+    if (!filename || strlen(filename) == 0) {
+        printf("Error: Filename is required\n");
+        printf("Usage: ADD_SENTENCE <filename> [delimiter]\n");
+        printf("Example: ADD_SENTENCE myfile.txt .\n");
+        printf("         ADD_SENTENCE myfile.txt !\n");
+        printf("Delimiters: . (period), ! (exclamation), ? (question)\n");
+        printf("Default delimiter is '.' if not specified\n");
+        return;
+    }
+    
+    // Validate and set delimiter (default to '.')
+    char delimiter = '.';
+    if (delimiter_str != '\0') {
+        if (delimiter_str == '.' || delimiter_str == '!' || delimiter_str == '?') {
+            delimiter = delimiter_str;
+        } else {
+            printf("Warning: Invalid delimiter '%c', using default '.'\n", delimiter_str);
+        }
+    }
+    
+    printf("Adding new sentence to '%s' with delimiter '%c'...\n", filename, delimiter);
+    
+    // Send ADD_SENTENCE request to Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_WRITE_ADD_SENTENCE;
+    strncpy(msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);
+    msg.delimiter = delimiter;
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) <= 0) {
+        log_error("CLIENT", "Failed to send ADD_SENTENCE request");
+        printf("Error: Failed to communicate with Name Server\n");
+        return;
+    }
+    
+    // Receive response
+    Message response;
+    memset(&response, 0, sizeof(Message));
+    ssize_t bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive ADD_SENTENCE response");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_WRITE_ADD_SENTENCE_ACK) {
+        printf("✓ New sentence added successfully!\n");
+        printf("  Sentence number: %d\n", response.sentence_number);
+        printf("  Delimiter: '%c'\n", delimiter);
+        printf("\nYou can now use WRITE to edit this sentence:\n");
+        printf("  WRITE %s %d\n", filename, response.sentence_number);
+    } else if (response.type == MSG_ERROR) {
+        printf("Error: %s\n", response.message);
+    } else {
+        printf("Error: Unexpected response from server\n");
+    }
+}
+
 void handle_addaccess_command(char* args) {
     if (!args || strlen(args) == 0) {
         printf("Error: Invalid arguments\n");
@@ -1193,6 +1254,23 @@ int main(int argc, char* argv[]) {
             char* sentence_num = strtok(NULL, " ");
             
             handle_write_command(filename, sentence_num);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "ADD_SENTENCE ", 13) == 0) {
+            char* args = command + 13;
+            // Trim leading spaces
+            while (*args == ' ') args++;
+            
+            // Parse filename and optional delimiter
+            char* filename = strtok(args, " ");
+            char* delimiter_str = strtok(NULL, " ");
+            char delimiter = '\0';
+            
+            if (delimiter_str && strlen(delimiter_str) > 0) {
+                delimiter = delimiter_str[0];
+            }
+            
+            handle_add_sentence_command(filename, delimiter);
             printf("> ");
             fflush(stdout);
         } else if (strcmp(command, "VIEWREQUESTS") == 0) {

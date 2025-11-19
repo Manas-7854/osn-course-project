@@ -395,6 +395,70 @@ void* handle_nm_messages(void* arg) {
             log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", response.message);
             send(nm_socket, &response, sizeof(Message), 0);
             
+        } else if (msg.type == MSG_WRITE_ADD_SENTENCE) {
+            // Handle add sentence request
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg),
+                     "Add sentence request for file '%s' by user '%s' with delimiter '%c'",
+                     msg.filename, msg.client_id, msg.delimiter);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+            response.filename[MAX_FILENAME_LENGTH - 1] = '\0';
+            
+            // Parse the file to get current content
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            FileContent* content = parse_file_to_sentences(filepath);
+            if (!content) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to parse file");
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to parse file");
+                continue;
+            }
+            
+            // Add new sentence
+            int add_result = add_sentence_to_content(content, msg.delimiter);
+            if (add_result != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to add sentence");
+                free_file_content(content);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to add sentence");
+                continue;
+            }
+            
+            // Get new sentence number before freeing
+            int new_sentence_num = content->sentence_count - 1;
+            
+            // Write back to file
+            int write_result = write_content_to_file(filepath, content);
+            free_file_content(content);
+            
+            if (write_result != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to write file");
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to write file");
+                continue;
+            }
+            
+            // Send success
+            response.type = MSG_WRITE_ADD_SENTENCE_ACK;
+            response.sentence_number = new_sentence_num;  // Return new sentence number
+            snprintf(response.message, sizeof(response.message),
+                    "New sentence added (sentence %d)", response.sentence_number);
+            
+            log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", response.message);
+            send(nm_socket, &response, sizeof(Message), 0);
+            
         } else if (msg.type == MSG_WRITE_RELEASE_LOCK) {
             // Handle lock release (ETIRW)
             char log_msg[512];
