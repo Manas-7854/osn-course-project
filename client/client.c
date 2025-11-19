@@ -730,6 +730,333 @@ void handle_write_command(char* filename, char* sentence_num_str) {
     }
 }
 
+void handle_addaccess_command(char* args) {
+    if (!args || strlen(args) == 0) {
+        printf("Error: Invalid arguments\n");
+        printf("Usage: ADDACCESS -R <filename> <username>  # Add read access\n");
+        printf("       ADDACCESS -W <filename> <username>  # Add write (and read) access\n");
+        return;
+    }
+    
+    // Parse flags: -R or -W
+    char* flag = strtok(args, " ");
+    if (!flag || (strcmp(flag, "-R") != 0 && strcmp(flag, "-W") != 0)) {
+        printf("Error: First argument must be -R (read) or -W (write)\n");
+        printf("Usage: ADDACCESS -R <filename> <username>  # Add read access\n");
+        printf("       ADDACCESS -W <filename> <username>  # Add write (and read) access\n");
+        return;
+    }
+    
+    // Parse filename
+    char* filename = strtok(NULL, " ");
+    if (!filename || strlen(filename) == 0) {
+        printf("Error: Filename is required\n");
+        return;
+    }
+    
+    // Parse target username
+    char* target_user = strtok(NULL, " ");
+    if (!target_user || strlen(target_user) == 0) {
+        printf("Error: Target username is required\n");
+        return;
+    }
+    
+    // Determine access rights
+    AccessRights rights;
+    if (strcmp(flag, "-R") == 0) {
+        rights = ACCESS_READ;
+    } else {  // -W
+        rights = ACCESS_READ_WRITE;  // Write includes read
+    }
+    
+    // Send request to Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_ADDACCESS;
+    strncpy(msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);  // Current user (should be owner)
+    strncpy(msg.target_username, target_user, MAX_USERNAME_LENGTH - 1);
+    msg.access_rights = rights;
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send ADDACCESS request");
+        printf("Error: Failed to send ADDACCESS request to Name Server\n");
+        return;
+    }
+ 
+    // Wait for response
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_ADDACCESS_ACK) {
+        printf("%s\n", response.message);
+    } else if (response.type == MSG_ERROR) {
+        printf("%s\n", response.message);
+    }
+}
+
+void handle_remaccess_command(char* args) {
+    if (!args || strlen(args) == 0) {
+        printf("Error: Invalid arguments\n");
+        printf("Usage: REMACCESS <filename> <username>\n");
+        return;
+    }
+    
+    // Parse filename
+    char* filename = strtok(args, " ");
+    if (!filename || strlen(filename) == 0) {
+        printf("Error: Filename is required\n");
+        return;
+    }
+    
+    // Parse target username
+    char* target_user = strtok(NULL, " ");
+    if (!target_user || strlen(target_user) == 0) {
+        printf("Error: Target username is required\n");
+        return;
+    }
+    
+    // Send request to Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_REMACCESS;
+    strncpy(msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);  // Current user (should be owner)
+    strncpy(msg.target_username, target_user, MAX_USERNAME_LENGTH - 1);
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send REMACCESS request");
+        printf("Error: Failed to send REMACCESS request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_REMACCESS_ACK) {
+        printf("%s\n", response.message);
+    } else if (response.type == MSG_ERROR) {
+        printf("%s\n", response.message);
+    }
+}
+
+void handle_requestaccess_command(char* args) {
+    if (!args || strlen(args) == 0) {
+        printf("Error: Invalid arguments\n");
+        printf("Usage: REQUESTACCESS -R <filename>  # Request read access\n");
+        printf("       REQUESTACCESS -W <filename>  # Request write (and read) access\n");
+        return;
+    }
+    
+    // Parse flags: -R or -W
+    char* flag = strtok(args, " ");
+    if (!flag || (strcmp(flag, "-R") != 0 && strcmp(flag, "-W") != 0)) {
+        printf("Error: First argument must be -R (read) or -W (write)\n");
+        printf("Usage: REQUESTACCESS -R <filename>  # Request read access\n");
+        printf("       REQUESTACCESS -W <filename>  # Request write (and read) access\n");
+        return;
+    }
+    
+    // Parse filename
+    char* filename = strtok(NULL, " ");
+    if (!filename || strlen(filename) == 0) {
+        printf("Error: Filename is required\n");
+        return;
+    }
+    
+    // Determine access rights
+    AccessRights rights;
+    if (strcmp(flag, "-R") == 0) {
+        rights = ACCESS_READ;
+    } else {  // -W
+        rights = ACCESS_READ_WRITE;  // Write includes read
+    }
+    
+    // Send request to Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_REQUESTACCESS;
+    strncpy(msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);  // Requester
+    msg.access_rights = rights;
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send REQUESTACCESS request");
+        printf("Error: Failed to send REQUESTACCESS request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_REQUESTACCESS_ACK) {
+        printf("%s\n", response.message);
+    } else if (response.type == MSG_ERROR) {
+        printf("%s\n", response.message);
+    }
+}
+
+void handle_viewrequests_command() {
+    // Send request to Name Server to view all pending requests for this user
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_VIEWREQUESTS;
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send VIEWREQUESTS request");
+        printf("Error: Failed to send VIEWREQUESTS request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_VIEWREQUESTS_RESPONSE) {
+        if (response.request_count == 0) {
+            printf("\nNo pending access requests for your files.\n\n");
+            return;
+        }
+        
+        printf("\n=== Pending Access Requests (%d) ===\n", response.request_count);
+        printf("%-5s %-20s %-30s %-12s %-20s\n", 
+               "ID", "Requester", "Filename", "Access Type", "Request Time");
+        printf("================================================================================\n");
+        
+        for (int i = 0; i < response.request_count; i++) {
+            AccessRequest* req = &response.requests[i];
+            const char* rights_str = (req->requested_rights == ACCESS_READ) ? "Read" : "Read/Write";
+            
+            char time_str[20];
+            struct tm* tm_info = localtime(&req->request_time);
+            strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M", tm_info);
+            
+            printf("%-5d %-20s %-30s %-12s %-20s\n",
+                   req->request_id,
+                   req->requester,
+                   req->filename,
+                   rights_str,
+                   time_str);
+        }
+        printf("\nUse 'APPROVEREQUEST <request_id>' to approve or 'REJECTREQUEST <request_id>' to reject.\n\n");
+    } else if (response.type == MSG_ERROR) {
+        printf("Error: %s\n", response.message);
+    }
+}
+
+void handle_approverequest_command(char* args) {
+    if (!args || strlen(args) == 0) {
+        printf("Error: Request ID is required\n");
+        printf("Usage: APPROVEREQUEST <request_id>\n");
+        return;
+    }
+    
+    int request_id = atoi(args);
+    if (request_id <= 0) {
+        printf("Error: Invalid request ID\n");
+        return;
+    }
+    
+    // Send approve request to Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_APPROVEREQUEST;
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);  // Owner
+    msg.request_id = request_id;
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send APPROVEREQUEST request");
+        printf("Error: Failed to send APPROVEREQUEST request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_APPROVEREQUEST_ACK) {
+        printf("%s\n", response.message);
+    } else if (response.type == MSG_ERROR) {
+        printf("%s\n", response.message);
+    }
+}
+
+void handle_rejectrequest_command(char* args) {
+    if (!args || strlen(args) == 0) {
+        printf("Error: Request ID is required\n");
+        printf("Usage: REJECTREQUEST <request_id>\n");
+        return;
+    }
+    
+    int request_id = atoi(args);
+    if (request_id <= 0) {
+        printf("Error: Invalid request ID\n");
+        return;
+    }
+    
+    // Send reject request to Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_REJECTREQUEST;
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);  // Owner
+    msg.request_id = request_id;
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send REJECTREQUEST request");
+        printf("Error: Failed to send REJECTREQUEST request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_REJECTREQUEST_ACK) {
+        printf("%s\n", response.message);
+    } else if (response.type == MSG_ERROR) {
+        printf("%s\n", response.message);
+    }
+}
+
 void print_menu() {
     printf("\n=== Docs++ Client Menu ===\n");
     printf("Client ID: %s\n", client_id);
@@ -744,6 +1071,14 @@ void print_menu() {
     printf("  VIEW [flags]            - View files (flags: -a for all, -l for details)\n");
     printf("  INFO <filename>         - Show detailed information about a file\n");
     printf("  LIST                    - List all registered users\n");
+    printf("  ADDACCESS -R <filename> <user> - Add read access to a file\n");
+    printf("  ADDACCESS -W <filename> <user> - Add write access to a file\n");
+    printf("  REMACCESS <filename> <user>    - Remove all access from a user\n");
+    printf("  REQUESTACCESS -R <filename>    - Request read access to a file\n");
+    printf("  REQUESTACCESS -W <filename>    - Request write access to a file\n");
+    printf("  VIEWREQUESTS            - View pending access requests for your files\n");
+    printf("  APPROVEREQUEST <id>     - Approve an access request\n");
+    printf("  REJECTREQUEST <id>      - Reject an access request\n");
     printf("  help                    - Show this menu\n");
     printf("  status                  - Show connection status\n");
     printf("  exit                    - Disconnect and exit\n");
@@ -860,6 +1195,10 @@ int main(int argc, char* argv[]) {
             handle_write_command(filename, sentence_num);
             printf("> ");
             fflush(stdout);
+        } else if (strcmp(command, "VIEWREQUESTS") == 0) {
+            handle_viewrequests_command();
+            printf("> ");
+            fflush(stdout);
         } else if (strncmp(command, "VIEW", 4) == 0) {
             char* args = NULL;
             if (strlen(command) > 4 && command[4] == ' ') {
@@ -895,6 +1234,41 @@ int main(int argc, char* argv[]) {
             // Trim leading spaces
             while (*filename == ' ') filename++;
             handle_exec_command(filename);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "ADDACCESS ", 10) == 0) {
+            char* args = command + 10;
+            // Trim leading spaces
+            while (*args == ' ') args++;
+            handle_addaccess_command(args);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "REMACCESS ", 10) == 0) {
+            char* args = command + 10;
+            // Trim leading spaces
+            while (*args == ' ') args++;
+            handle_remaccess_command(args);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "REQUESTACCESS ", 14) == 0) {
+            char* args = command + 14;
+            // Trim leading spaces
+            while (*args == ' ') args++;
+            handle_requestaccess_command(args);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "APPROVEREQUEST ", 15) == 0) {
+            char* args = command + 15;
+            // Trim leading spaces
+            while (*args == ' ') args++;
+            handle_approverequest_command(args);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "REJECTREQUEST ", 14) == 0) {
+            char* args = command + 14;
+            // Trim leading spaces
+            while (*args == ' ') args++;
+            handle_rejectrequest_command(args);
             printf("> ");
             fflush(stdout);
         } else {

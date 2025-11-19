@@ -528,6 +528,26 @@ void* handle_client(void* arg) {
             pthread_mutex_lock(&files_mutex);
             pthread_mutex_lock(&ss_mutex);
             
+            // Check access control: user must have read access
+            if (!has_file_access(&files[file_idx], cmd_msg.client_id, ACCESS_READ)) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Access denied. You don't have permission to read file '%s'", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "READ request from '%s' for file '%s' - access denied (no read permission)", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
             // Find the storage server
             int ss_idx = -1;
             for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
@@ -1316,6 +1336,514 @@ void* handle_client(void* arg) {
                      cmd_msg.filename, exit_status, total_read);
             log_message("NM_SERVER", log_msg);
             log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+        } else if (cmd_msg.type == MSG_ADDACCESS) {
+            // Handle ADDACCESS request
+            printf("Received ADDACCESS request from client '%s' for file '%s' to add user '%s' with rights %d\n",
+                   cmd_msg.client_id, cmd_msg.filename, cmd_msg.target_username, cmd_msg.access_rights);
+            pthread_mutex_lock(&files_mutex);
+
+            Message response;
+            memset(&response, 0, sizeof(Message));
+
+            // Find the file
+            pthread_mutex_unlock(&files_mutex);
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            pthread_mutex_lock(&files_mutex);
+
+            if (file_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), "ADDACCESS failed: File '%s' not found", cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            FileMetadata* file = &files[file_idx];
+            
+            // Check if requester is the owner
+            if (strcmp(file->owner, cmd_msg.client_id) != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Only the file owner (%s) can modify access permissions", file->owner);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "ADDACCESS denied: User '%s' is not owner of '%s' (owner: %s)", 
+                         cmd_msg.client_id, cmd_msg.filename, file->owner);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+
+            // Check if trying to add access to self (owner)
+            if (strcmp(cmd_msg.target_username, file->owner) == 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Owner already has full access to the file");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Check if user already has access - update if exists
+            int found = 0;
+            for (int i = 0; i < file->access_count; i++) {
+                if (strcmp(file->access_list[i].username, cmd_msg.target_username) == 0) {
+                    // Update existing access
+                    file->access_list[i].rights = cmd_msg.access_rights;
+                    found = 1;
+                    break;
+                }
+            }
+            
+            // Add new access entry if not found
+            if (!found) {
+                if (file->access_count >= MAX_ACCESS_USERS) {
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message), 
+                             "Error: Maximum access list size reached for file '%s'", cmd_msg.filename);
+                    send(client_socket, &response, sizeof(Message), 0);
+                    
+                    pthread_mutex_unlock(&files_mutex);
+                    continue;
+                }
+                
+                strncpy(file->access_list[file->access_count].username, 
+                        cmd_msg.target_username, MAX_USERNAME_LENGTH - 1);
+                file->access_list[file->access_count].rights = cmd_msg.access_rights;
+                file->access_count++;
+            }
+            
+            // Send success response
+            response.type = MSG_ADDACCESS_ACK;
+            const char* rights_str = (cmd_msg.access_rights == ACCESS_READ) ? "read" : "read/write";
+            snprintf(response.message, sizeof(response.message), 
+                     "Access granted successfully! User '%s' now has %s access to '%s'", 
+                     cmd_msg.target_username, rights_str, cmd_msg.filename);
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "ADDACCESS: User '%s' granted %s access to file '%s' by owner '%s'", 
+                     cmd_msg.target_username, rights_str, cmd_msg.filename, cmd_msg.client_id);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            pthread_mutex_unlock(&files_mutex);
+        } else if (cmd_msg.type == MSG_REMACCESS) {
+            // Handle REMACCESS request
+            pthread_mutex_lock(&files_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            // Find the file
+            pthread_mutex_unlock(&files_mutex);
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            pthread_mutex_lock(&files_mutex);
+            
+            if (file_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), "REMACCESS failed: File '%s' not found", cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            FileMetadata* file = &files[file_idx];
+            
+            // Check if requester is the owner
+            if (strcmp(file->owner, cmd_msg.client_id) != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Only the file owner (%s) can modify access permissions", file->owner);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "REMACCESS denied: User '%s' is not owner of '%s' (owner: %s)", 
+                         cmd_msg.client_id, cmd_msg.filename, file->owner);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Check if trying to remove access from self (owner)
+            if (strcmp(cmd_msg.target_username, file->owner) == 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Cannot remove access from the file owner");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Find and remove the user from access list
+            int found = 0;
+            for (int i = 0; i < file->access_count; i++) {
+                if (strcmp(file->access_list[i].username, cmd_msg.target_username) == 0) {
+                    // Remove by shifting remaining entries
+                    for (int j = i; j < file->access_count - 1; j++) {
+                        file->access_list[j] = file->access_list[j + 1];
+                    }
+                    file->access_count--;
+                    found = 1;
+                    break;
+                }
+            }
+            
+            if (!found) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: User '%s' does not have access to file '%s'", 
+                         cmd_msg.target_username, cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Send success response
+            response.type = MSG_REMACCESS_ACK;
+            snprintf(response.message, sizeof(response.message), 
+                     "Access removed successfully! User '%s' no longer has access to '%s'", 
+                     cmd_msg.target_username, cmd_msg.filename);
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "REMACCESS: Access removed for user '%s' from file '%s' by owner '%s'", 
+                     cmd_msg.target_username, cmd_msg.filename, cmd_msg.client_id);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            pthread_mutex_unlock(&files_mutex);
+        } else if (cmd_msg.type == MSG_REQUESTACCESS) {
+            // Handle REQUESTACCESS - user requests access to a file
+            pthread_mutex_lock(&requests_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            // Find the file (handles its own locking)
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            pthread_mutex_lock(&files_mutex);
+            
+            if (file_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            FileMetadata* file = &files[file_idx];
+            
+            // Check if requester is the owner
+            if (strcmp(file->owner, cmd_msg.client_id) == 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: You already own this file");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Check if user already has access
+            if (has_file_access(file, cmd_msg.client_id, cmd_msg.access_rights)) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: You already have the requested access to '%s'", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Check if there's already a pending request from this user for this file
+            for (int i = 0; i < access_request_count; i++) {
+                if (strcmp(access_requests[i].requester, cmd_msg.client_id) == 0 &&
+                    strcmp(access_requests[i].filename, cmd_msg.filename) == 0) {
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message), 
+                             "Error: You already have a pending request for '%s'", cmd_msg.filename);
+                    send(client_socket, &response, sizeof(Message), 0);
+                    
+                    pthread_mutex_unlock(&requests_mutex);
+                    pthread_mutex_unlock(&files_mutex);
+                    continue;
+                }
+            }
+            
+            // Check if request limit reached
+            if (access_request_count >= MAX_ACCESS_REQUESTS) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Maximum number of access requests reached");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Create new access request
+            AccessRequest* new_req = &access_requests[access_request_count];
+            new_req->request_id = next_request_id++;
+            strncpy(new_req->requester, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            strncpy(new_req->filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            strncpy(new_req->owner, file->owner, MAX_USERNAME_LENGTH - 1);
+            new_req->requested_rights = cmd_msg.access_rights;
+            new_req->request_time = time(NULL);
+            access_request_count++;
+            
+            // Send success response
+            response.type = MSG_REQUESTACCESS_ACK;
+            const char* rights_str = (cmd_msg.access_rights == ACCESS_READ) ? "read" : "read/write";
+            snprintf(response.message, sizeof(response.message), 
+                     "Access request submitted! Request ID: %d. The owner (%s) will review your %s access request for '%s'.", 
+                     new_req->request_id, file->owner, rights_str, cmd_msg.filename);
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "REQUESTACCESS: User '%s' requested %s access to file '%s' (owner: %s, request_id: %d)", 
+                     cmd_msg.client_id, rights_str, cmd_msg.filename, file->owner, new_req->request_id);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            pthread_mutex_unlock(&requests_mutex);
+            pthread_mutex_unlock(&files_mutex);
+        } else if (cmd_msg.type == MSG_VIEWREQUESTS) {
+            // Handle VIEWREQUESTS - show all pending requests for files owned by this user
+            pthread_mutex_lock(&requests_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            response.type = MSG_VIEWREQUESTS_RESPONSE;
+            response.request_count = 0;
+            
+            // Filter requests for files owned by this user
+            for (int i = 0; i < access_request_count && response.request_count < 20; i++) {
+                if (strcmp(access_requests[i].owner, cmd_msg.client_id) == 0) {
+                    response.requests[response.request_count] = access_requests[i];
+                    response.request_count++;
+                }
+            }
+            
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "VIEWREQUESTS: User '%s' viewed %d pending access requests", 
+                     cmd_msg.client_id, response.request_count);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            pthread_mutex_unlock(&requests_mutex);
+        } else if (cmd_msg.type == MSG_APPROVEREQUEST) {
+            // Handle APPROVEREQUEST - owner approves an access request
+            pthread_mutex_lock(&requests_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            // Find the request
+            int req_idx = -1;
+            for (int i = 0; i < access_request_count; i++) {
+                if (access_requests[i].request_id == cmd_msg.request_id) {
+                    req_idx = i;
+                    break;
+                }
+            }
+            
+            if (req_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Request ID %d not found", cmd_msg.request_id);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                continue;
+            }
+            
+            AccessRequest* req = &access_requests[req_idx];
+            
+            // Verify that the current user is the owner
+            if (strcmp(req->owner, cmd_msg.client_id) != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: You are not the owner of file '%s'", req->filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                continue;
+            }
+            
+            // Find the file (handles its own locking)
+            int file_idx = find_file_efficient(req->filename);
+            
+            pthread_mutex_lock(&files_mutex);
+            
+            if (file_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: File '%s' no longer exists", req->filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                // Remove the request
+                for (int j = req_idx; j < access_request_count - 1; j++) {
+                    access_requests[j] = access_requests[j + 1];
+                }
+                access_request_count--;
+                
+                pthread_mutex_unlock(&files_mutex);
+                pthread_mutex_unlock(&requests_mutex);
+                continue;
+            }
+            
+            FileMetadata* file = &files[file_idx];
+            
+            // Add access (similar to ADDACCESS logic)
+            int found = 0;
+            for (int i = 0; i < file->access_count; i++) {
+                if (strcmp(file->access_list[i].username, req->requester) == 0) {
+                    // Update existing access
+                    file->access_list[i].rights = req->requested_rights;
+                    found = 1;
+                    break;
+                }
+            }
+            
+            if (!found) {
+                if (file->access_count >= MAX_ACCESS_USERS) {
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message), 
+                             "Error: Maximum access list size reached for file '%s'", req->filename);
+                    send(client_socket, &response, sizeof(Message), 0);
+                    
+                    pthread_mutex_unlock(&requests_mutex);
+                    pthread_mutex_unlock(&files_mutex);
+                    continue;
+                }
+                
+                strncpy(file->access_list[file->access_count].username, 
+                        req->requester, MAX_USERNAME_LENGTH - 1);
+                file->access_list[file->access_count].rights = req->requested_rights;
+                file->access_count++;
+            }
+            
+            // Send success response
+            response.type = MSG_APPROVEREQUEST_ACK;
+            const char* rights_str = (req->requested_rights == ACCESS_READ) ? "read" : "read/write";
+            snprintf(response.message, sizeof(response.message), 
+                     "Request approved! User '%s' now has %s access to '%s'", 
+                     req->requester, rights_str, req->filename);
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "APPROVEREQUEST: Owner '%s' approved %s access for user '%s' to file '%s' (request_id: %d)", 
+                     cmd_msg.client_id, rights_str, req->requester, req->filename, req->request_id);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            // Remove the request from the list
+            for (int j = req_idx; j < access_request_count - 1; j++) {
+                access_requests[j] = access_requests[j + 1];
+            }
+            access_request_count--;
+            
+            pthread_mutex_unlock(&requests_mutex);
+            pthread_mutex_unlock(&files_mutex);
+        } else if (cmd_msg.type == MSG_REJECTREQUEST) {
+            // Handle REJECTREQUEST - owner rejects an access request
+            pthread_mutex_lock(&requests_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            // Find the request
+            int req_idx = -1;
+            for (int i = 0; i < access_request_count; i++) {
+                if (access_requests[i].request_id == cmd_msg.request_id) {
+                    req_idx = i;
+                    break;
+                }
+            }
+            
+            if (req_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Request ID %d not found", cmd_msg.request_id);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                continue;
+            }
+            
+            AccessRequest* req = &access_requests[req_idx];
+            
+            // Verify that the current user is the owner
+            if (strcmp(req->owner, cmd_msg.client_id) != 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: You are not the owner of file '%s'", req->filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                pthread_mutex_unlock(&requests_mutex);
+                continue;
+            }
+            
+            // Send success response
+            response.type = MSG_REJECTREQUEST_ACK;
+            snprintf(response.message, sizeof(response.message), 
+                     "Request rejected! User '%s' will not be granted access to '%s'", 
+                     req->requester, req->filename);
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), 
+                     "REJECTREQUEST: Owner '%s' rejected access request from user '%s' for file '%s' (request_id: %d)", 
+                     cmd_msg.client_id, req->requester, req->filename, req->request_id);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            // Remove the request from the list
+            for (int j = req_idx; j < access_request_count - 1; j++) {
+                access_requests[j] = access_requests[j + 1];
+            }
+            access_request_count--;
+            
+            pthread_mutex_unlock(&requests_mutex);
         }
     }
     

@@ -4,12 +4,16 @@
 ClientInfo clients[MAX_CLIENTS];
 StorageServerInfo storage_servers[MAX_STORAGE_SERVERS];
 FileMetadata files[MAX_FILES_TOTAL];
+AccessRequest access_requests[MAX_ACCESS_REQUESTS];
 int client_count = 0;
 int ss_count = 0;
 int file_count = 0;
+int access_request_count = 0;
+int next_request_id = 1;
 pthread_mutex_t clients_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t ss_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t files_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t requests_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t trie_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t cache_mutex = PTHREAD_MUTEX_INITIALIZER;
 TrieNode* trie_root = NULL;
@@ -20,6 +24,8 @@ void file_manager_init(FILE* log_file) {
     client_count = 0;
     ss_count = 0;
     file_count = 0;
+    access_request_count = 0;
+    next_request_id = 1;
     nm_log_file = log_file;
     
     // Initialize Trie

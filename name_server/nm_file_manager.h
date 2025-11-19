@@ -28,12 +28,16 @@ typedef struct {
 extern ClientInfo clients[MAX_CLIENTS];
 extern StorageServerInfo storage_servers[MAX_STORAGE_SERVERS];
 extern FileMetadata files[MAX_FILES_TOTAL];
+extern AccessRequest access_requests[MAX_ACCESS_REQUESTS];
 extern int client_count;
 extern int ss_count;
 extern int file_count;
+extern int access_request_count;
+extern int next_request_id;
 extern pthread_mutex_t clients_mutex;
 extern pthread_mutex_t ss_mutex;
 extern pthread_mutex_t files_mutex;
+extern pthread_mutex_t requests_mutex;
 extern pthread_mutex_t trie_mutex;
 extern pthread_mutex_t cache_mutex;
 extern TrieNode* trie_root;

@@ -82,13 +82,13 @@ A structured roadmap with completion tracking and implementation notes.
 
 ### **Part 4: Writing & Access Controls**
 
-- [ ] **Implement access controls**  
+- [x] **Implement access controls**  
   - Read / Write / Execute  
   - File owner + permission matrix  
   - ACL (Access Control List) or UNIX-like model  
   - Store permissions within NM metadata  
 
-- [x] **Write to a file (with concurrency)**  
+- [ ] **Write to a file (with concurrency)**  
   - Locking mechanism  
     - Exclusive lock (write lock)  
     - Shared locks (read lock)  
@@ -107,14 +107,9 @@ A structured roadmap with completion tracking and implementation notes.
   - Output piped back to client interface
   - Exit status tracked and reported
 
-- [ ] **Modify access controls of the file**  
+- [x] **Modify access controls of the file**  
   - Owner or admin can update RWX permissions  
   - NM updates metadata  
-
-- [ ] **Undo a change (permission changes)**  
-  - Track permission modification history  
-  - Revert to previous ACL  
-
 ---
 
 ### **Other Deliverables**
@@ -137,7 +132,7 @@ A structured roadmap with completion tracking and implementation notes.
 
 ### **Bonus Functionalities (Optional but impressive)**
 
-- [ ] **Requesting access**  
+- [x] **Requesting access**  
   - Users can request read/write access  
   - Owner receives notification  
   - Approve/deny workflow  

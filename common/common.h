@@ -24,6 +24,7 @@
 #define MAX_FILES_PER_SS 3
 #define MAX_ACCESS_USERS 50
 #define MAX_FILES_TOTAL 10000
+#define MAX_ACCESS_REQUESTS 1000
 
 // Message Types
 typedef enum {
@@ -69,7 +70,21 @@ typedef enum {
     MSG_STREAM_ERROR,            // SS → Client: Error during streaming
     // EXEC operation messages
     MSG_EXEC_FILE,               // Client → NM: Request to execute file
-    MSG_EXEC_FILE_RESPONSE       // NM → Client: Execution output
+    MSG_EXEC_FILE_RESPONSE,      // NM → Client: Execution output
+    // Access Control messages
+    MSG_ADDACCESS,               // Client → NM: Add access (read or write)
+    MSG_ADDACCESS_ACK,           // NM → Client: Access added successfully
+    MSG_REMACCESS,               // Client → NM: Remove access
+    MSG_REMACCESS_ACK,           // NM → Client: Access removed successfully
+    // Access Request messages
+    MSG_REQUESTACCESS,           // Client → NM: Request access to a file
+    MSG_REQUESTACCESS_ACK,       // NM → Client: Request submitted
+    MSG_VIEWREQUESTS,            // Client → NM: View pending access requests
+    MSG_VIEWREQUESTS_RESPONSE,   // NM → Client: List of requests
+    MSG_APPROVEREQUEST,          // Client → NM: Approve an access request
+    MSG_APPROVEREQUEST_ACK,      // NM → Client: Request approved
+    MSG_REJECTREQUEST,           // Client → NM: Reject an access request
+    MSG_REJECTREQUEST_ACK        // NM → Client: Request rejected
 } MessageType;
 
 // File Access Rights
@@ -85,6 +100,16 @@ typedef struct {
     char username[MAX_USERNAME_LENGTH];
     AccessRights rights;
 } AccessEntry;
+
+// Access Request Entry
+typedef struct {
+    int request_id;                           // Unique identifier for the request
+    char requester[MAX_USERNAME_LENGTH];      // User requesting access
+    char filename[MAX_FILENAME_LENGTH];       // File they want access to
+    char owner[MAX_USERNAME_LENGTH];          // Owner of the file
+    AccessRights requested_rights;            // Type of access requested (READ or READ_WRITE)
+    time_t request_time;                      // When the request was made
+} AccessRequest;
 
 // File Metadata
 typedef struct {
@@ -134,6 +159,13 @@ typedef struct {
     int lock_status;                        // 0=unlocked, 1=locked
     char locked_by[MAX_USERNAME_LENGTH];   // Who has the lock
     int sentence_count;                     // Total sentences in file
+    // For ACCESS CONTROL operations
+    AccessRights access_rights;             // READ, WRITE, or READ_WRITE for ADDACCESS
+    char target_username[MAX_USERNAME_LENGTH];  // User to grant/remove access
+    // For ACCESS REQUEST operations
+    int request_id;                         // ID of the access request
+    int request_count;                      // Number of requests
+    AccessRequest requests[20];             // List of access requests
 } Message;
 
 // Function Prototypes
