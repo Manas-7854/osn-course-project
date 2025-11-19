@@ -66,7 +66,10 @@ typedef enum {
     MSG_STREAM_REQUEST,          // Client → SS: Request streaming
     MSG_STREAM_WORD,             // SS → Client: Stream a word
     MSG_STREAM_END,              // SS → Client: End of stream
-    MSG_STREAM_ERROR             // SS → Client: Error during streaming
+    MSG_STREAM_ERROR,            // SS → Client: Error during streaming
+    // EXEC operation messages
+    MSG_EXEC_FILE,               // Client → NM: Request to execute file
+    MSG_EXEC_FILE_RESPONSE       // NM → Client: Execution output
 } MessageType;
 
 // File Access Rights

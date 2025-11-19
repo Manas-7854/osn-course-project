@@ -100,10 +100,12 @@ A structured roadmap with completion tracking and implementation notes.
   - Store previous file states  
   - Allow rollback to last stable version  
 
-- [ ] **Execute a file**  
-  - Mark as executable  
-  - SS runs script and sends output back  
-  - Security sandboxing  
+- [x] **Execute a file**  
+  - Users with read access can execute files
+  - NM retrieves file content from SS
+  - Commands executed on Name Server using popen()
+  - Output piped back to client interface
+  - Exit status tracked and reported
 
 - [ ] **Modify access controls of the file**  
   - Owner or admin can update RWX permissions  

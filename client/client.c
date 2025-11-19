@@ -508,6 +508,61 @@ void handle_stream_command(char* filename) {
     printf("Disconnected from Storage Server.\n");
 }
 
+void handle_exec_command(char* filename) {
+    if (!filename || strlen(filename) == 0) {
+        printf("Error: Filename is required\n");
+        printf("Usage: EXEC <filename>\n");
+        return;
+    }
+    
+    // Send EXEC request to Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_EXEC_FILE;
+    strncpy(msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send EXEC request");
+        printf("Error: Failed to send EXEC request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response with execution output
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_ERROR) {
+        printf("%s\n", response.message);
+        return;
+    }
+    
+    if (response.type == MSG_EXEC_FILE_RESPONSE) {
+        printf("\n=== Executing '%s' ===\n", filename);
+        printf("%s", response.message);
+        
+        // Add newline if output doesn't end with one
+        if (strlen(response.message) > 0 && 
+            response.message[strlen(response.message) - 1] != '\n') {
+            printf("\n");
+        }
+        
+        if (response.status == 0) {
+            printf("=== Execution completed with errors ===\n\n");
+        } else {
+            printf("=== Execution completed successfully ===\n\n");
+        }
+    } else {
+        printf("Error: Unexpected response from Name Server\n");
+    }
+}
+
 void handle_write_command(char* filename, char* sentence_num_str) {
     if (!filename || strlen(filename) == 0 || !sentence_num_str || strlen(sentence_num_str) == 0) {
         printf("Error: Filename and sentence number are required\n");
@@ -685,6 +740,7 @@ void print_menu() {
     printf("  READ <filename>         - Read and display file contents\n");
     printf("  WRITE <filename> <sentence_num> - Edit a sentence word-by-word\n");
     printf("  STREAM <filename>       - Stream file contents word-by-word\n");
+    printf("  EXEC <filename>         - Execute file contents as shell commands\n");
     printf("  VIEW [flags]            - View files (flags: -a for all, -l for details)\n");
     printf("  INFO <filename>         - Show detailed information about a file\n");
     printf("  LIST                    - List all registered users\n");
@@ -832,6 +888,13 @@ int main(int argc, char* argv[]) {
             // Trim leading spaces
             while (*filename == ' ') filename++;
             handle_stream_command(filename);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "EXEC ", 5) == 0) {
+            char* filename = command + 5;
+            // Trim leading spaces
+            while (*filename == ' ') filename++;
+            handle_exec_command(filename);
             printf("> ");
             fflush(stdout);
         } else {

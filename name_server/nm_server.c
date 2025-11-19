@@ -1135,6 +1135,187 @@ void* handle_client(void* arg) {
             
             pthread_mutex_unlock(&ss_mutex);
             pthread_mutex_unlock(&files_mutex);
+        } else if (cmd_msg.type == MSG_EXEC_FILE) {
+            // Handle EXEC FILE request
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), "EXEC request from client '%s' for file '%s'", 
+                     cmd_msg.client_id, cmd_msg.filename);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "REQUEST", log_msg);
+            
+            // Find file using efficient search
+            pthread_mutex_unlock(&files_mutex);
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            pthread_mutex_lock(&files_mutex);
+            
+            if (file_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg), "EXEC failed: File '%s' not found", cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Check if user has read access (required for execute)
+            if (!has_file_access(&files[file_idx], cmd_msg.client_id, ACCESS_READ)) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: You don't have read access to file '%s'", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg), 
+                         "EXEC denied: User '%s' lacks read access to file '%s'", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Find the storage server that has this file
+            int ss_idx = find_ss_by_id(files[file_idx].ss_id);
+            
+            if (ss_idx < 0 || !storage_servers[ss_idx].active) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Storage server for file '%s' is not available", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg), 
+                         "EXEC failed: Storage server for file '%s' is not available", 
+                         cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Request file content from storage server
+            Message ss_msg;
+            memset(&ss_msg, 0, sizeof(Message));
+            ss_msg.type = MSG_READ_FILE;
+            strncpy(ss_msg.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            if (send(storage_servers[ss_idx].socket_fd, &ss_msg, sizeof(Message), 0) < 0) {
+                storage_servers[ss_idx].active = 0;
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Failed to communicate with storage server");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                log_error("NM_SERVER", "Failed to send READ request to SS for EXEC");
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", "Failed to communicate with SS");
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Receive file content from storage server
+            Message ss_response;
+            int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_response, sizeof(Message), 0);
+            
+            if (ss_bytes <= 0 || ss_response.type != MSG_READ_FILE_RESPONSE) {
+                if (ss_bytes <= 0) {
+                    storage_servers[ss_idx].active = 0;
+                }
+                
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Failed to retrieve file content from storage server");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                log_error("NM_SERVER", "Failed to receive file content from SS for EXEC");
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", "Failed to retrieve file content");
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Update last accessed time
+            files[file_idx].last_accessed = time(NULL);
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
+            
+            // Execute the file content as shell commands on the name server
+            snprintf(log_msg, sizeof(log_msg), 
+                     "Executing file '%s' content for client '%s'", 
+                     cmd_msg.filename, cmd_msg.client_id);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+            
+            // Use popen to execute commands and capture output
+            FILE* pipe = popen(ss_response.message, "r");
+            if (pipe == NULL) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Failed to execute commands: %s", strerror(errno));
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg), "EXEC failed: popen error - %s", strerror(errno));
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            // Read output from the executed commands
+            char exec_output[BUFFER_SIZE];
+            memset(exec_output, 0, sizeof(exec_output));
+            size_t total_read = 0;
+            char buffer[256];
+            
+            while (fgets(buffer, sizeof(buffer), pipe) != NULL && total_read < BUFFER_SIZE - 1) {
+                size_t len = strlen(buffer);
+                if (total_read + len < BUFFER_SIZE - 1) {
+                    strcat(exec_output, buffer);
+                    total_read += len;
+                } else {
+                    // Buffer full, truncate
+                    strncat(exec_output, buffer, BUFFER_SIZE - total_read - 1);
+                    break;
+                }
+            }
+            
+            int exit_status = pclose(pipe);
+            
+            // Send execution output to client
+            memset(&response, 0, sizeof(Message));  // Re-initialize response
+            response.type = MSG_EXEC_FILE_RESPONSE;
+            response.status = (exit_status == 0) ? 1 : 0;
+            
+            if (total_read == 0) {
+                strcpy(response.message, "(No output)");
+            } else {
+                strncpy(response.message, exec_output, BUFFER_SIZE - 1);
+                response.message[BUFFER_SIZE - 1] = '\0';
+            }
+            
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            snprintf(log_msg, sizeof(log_msg), 
+                     "EXEC completed for file '%s' (exit status: %d, output size: %zu bytes)", 
+                     cmd_msg.filename, exit_status, total_read);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
         }
     }
     

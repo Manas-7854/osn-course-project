@@ -66,6 +66,7 @@ To reconnect an existing client:
 - `DELETE <filename>` - Delete a file (owner only)
 - `READ <filename>` - Read and display the complete contents of a file
 - `STREAM <filename>` - Stream file contents word-by-word with 0.1s delay between words
+- `EXEC <filename>` - Execute file contents as shell commands on the name server
 - `WRITE <filename> <sentence_number>` - Edit a file at the word level with sentence-level locking
 - `VIEW` - View files you own or have access to
 - `VIEW -a` - View all files in the system
@@ -103,6 +104,11 @@ To reconnect an existing client:
   - Proper TCP 3-way handshake for connection establishment (SYN, SYN-ACK, ACK)
   - Proper TCP 4-way handshake for connection teardown (FIN, ACK, FIN, ACK)
   - Graceful error handling if storage server disconnects mid-stream
+✅ **File Execution (EXEC)** - Execute file contents as shell commands on the name server
+  - Requires read access to the file
+  - Commands executed using `popen()` on the name server
+  - Output piped back to client in real-time
+  - Exit status tracking and error reporting
 ✅ **Disconnection Detection** - System detects when storage servers disconnect and marks them inactive
 ✅ **Efficient File Search** - Trie data structure for O(m) file lookup (m = filename length)
 ✅ **Search Caching** - LRU cache for frequently accessed files with automatic invalidation
