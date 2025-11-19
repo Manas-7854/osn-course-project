@@ -662,3 +662,80 @@ int has_backup(const char* filepath) {
     }
     return 0;
 }
+
+/**
+ * Calculate the word count of a file
+ * 
+ * @param filepath   Path to the file
+ * 
+ * @return Number of words in the file, or -1 on error
+ * 
+ * Words are defined as sequences of non-whitespace characters separated by whitespace.
+ */
+int calculate_word_count(const char* filepath) {
+    if (!filepath) {
+        return -1;
+    }
+    
+    FILE* file = fopen(filepath, "r");
+    if (!file) {
+        return -1;
+    }
+    
+    int word_count = 0;
+    int in_word = 0;
+    int ch;
+    
+    while ((ch = fgetc(file)) != EOF) {
+        // Skip delimiters - they're not counted as words
+        if (is_delimiter(ch)) {
+            in_word = 0;
+            continue;
+        }
+        
+        if (is_whitespace(ch)) {
+            in_word = 0;
+        } else {
+            if (!in_word) {
+                word_count++;
+                in_word = 1;
+            }
+        }
+    }
+    
+    fclose(file);
+    return word_count;
+}
+
+/**
+ * Calculate the character count of a file
+ * 
+ * @param filepath   Path to the file
+ * 
+ * @return Number of characters in the file (excluding delimiters and whitespace), or -1 on error
+ * 
+ * This counts only non-whitespace, non-delimiter characters.
+ */
+int calculate_char_count(const char* filepath) {
+    if (!filepath) {
+        return -1;
+    }
+    
+    FILE* file = fopen(filepath, "r");
+    if (!file) {
+        return -1;
+    }
+    
+    int char_count = 0;
+    int ch;
+    
+    while ((ch = fgetc(file)) != EOF) {
+        // Don't count whitespace or delimiters
+        if (!is_whitespace(ch) && !is_delimiter(ch)) {
+            char_count++;
+        }
+    }
+    
+    fclose(file);
+    return char_count;
+}

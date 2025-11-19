@@ -34,4 +34,8 @@ int save_backup_before_write(const char* filepath);
 int restore_from_backup(const char* filepath);
 int has_backup(const char* filepath);
 
+// File statistics
+int calculate_word_count(const char* filepath);
+int calculate_char_count(const char* filepath);
+
 #endif // SS_FILE_PARSER_H

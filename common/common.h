@@ -90,7 +90,9 @@ typedef enum {
     // UNDO operation messages
     MSG_UNDO_FILE,               // Client → NM: Request to undo last change
     MSG_UNDO_FILE_ACK,           // NM/SS → Client: Undo successful
-    MSG_UNDO_FILE_ERROR          // NM/SS → Client: Undo failed (no history)
+    MSG_UNDO_FILE_ERROR,         // NM/SS → Client: Undo failed (no history)
+    // File metadata update messages
+    MSG_UPDATE_FILE_STATS        // SS → NM: Update file statistics (word/char count, last modified)
 } MessageType;
 
 // File Access Rights

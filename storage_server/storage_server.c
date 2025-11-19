@@ -538,6 +538,38 @@ void* handle_nm_messages(void* arg) {
                 snprintf(response.message, sizeof(response.message),
                         "Lock released on sentence %d", msg.sentence_number);
                 log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "Lock released");
+                
+                // After successful release, send updated file statistics to name server
+                char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+                snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+                
+                // Calculate file statistics
+                int word_count = calculate_word_count(filepath);
+                int char_count = calculate_char_count(filepath);
+                
+                // Get file size
+                struct stat file_stat;
+                long file_size = 0;
+                if (stat(filepath, &file_stat) == 0) {
+                    file_size = file_stat.st_size;
+                }
+                
+                // Send statistics update to name server
+                Message stats_msg;
+                memset(&stats_msg, 0, sizeof(Message));
+                stats_msg.type = MSG_UPDATE_FILE_STATS;
+                strncpy(stats_msg.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+                stats_msg.file_info.word_count = word_count;
+                stats_msg.file_info.char_count = char_count;
+                stats_msg.file_info.file_size = file_size;
+                stats_msg.file_info.last_accessed = time(NULL);
+                
+                // Send to name server (blocking to ensure it arrives)
+                if (send(nm_socket, &stats_msg, sizeof(Message), 0) < 0) {
+                    log_to_file(ss_log_file, "STORAGE_SERVER", "WARNING", 
+                               "Failed to send file statistics update");
+                }
+                
             } else if (release_result == -2) {
                 response.type = MSG_ERROR;
                 snprintf(response.message, sizeof(response.message),
@@ -607,6 +639,33 @@ void* handle_nm_messages(void* arg) {
                     "Successfully reverted last change to '%s'", msg.filename);
             send(nm_socket, &response, sizeof(Message), 0);
             log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "File restored from backup");
+            
+            // After successful undo, send updated file statistics to name server
+            int word_count = calculate_word_count(filepath);
+            int char_count = calculate_char_count(filepath);
+            
+            // Get file size
+            struct stat file_stat;
+            long file_size = 0;
+            if (stat(filepath, &file_stat) == 0) {
+                file_size = file_stat.st_size;
+            }
+            
+            // Send statistics update to name server
+            Message stats_msg;
+            memset(&stats_msg, 0, sizeof(Message));
+            stats_msg.type = MSG_UPDATE_FILE_STATS;
+            strncpy(stats_msg.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+            stats_msg.file_info.word_count = word_count;
+            stats_msg.file_info.char_count = char_count;
+            stats_msg.file_info.file_size = file_size;
+            stats_msg.file_info.last_accessed = time(NULL);
+            
+            // Send to name server (blocking to ensure it arrives)
+            if (send(nm_socket, &stats_msg, sizeof(Message), 0) < 0) {
+                log_to_file(ss_log_file, "STORAGE_SERVER", "WARNING", 
+                           "Failed to send file statistics update after UNDO");
+            }
         }
     }
     

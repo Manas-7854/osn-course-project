@@ -1125,6 +1125,27 @@ void* handle_client(void* arg) {
                         log_to_file(nm_log_file, "NM_SERVER", 
                                    ss_response.type == MSG_WRITE_RELEASE_ACK ? "SUCCESS" : "ERROR", 
                                    log_msg);
+                        
+                        // After successful release, expect file statistics update from SS
+                        if (ss_response.type == MSG_WRITE_RELEASE_ACK) {
+                            Message stats_msg;
+                            int stats_bytes = recv(storage_servers[ss_idx].socket_fd, &stats_msg, sizeof(Message), 0);
+                            
+                            if (stats_bytes > 0 && stats_msg.type == MSG_UPDATE_FILE_STATS) {
+                                // Update file statistics
+                                files[file_idx].word_count = stats_msg.file_info.word_count;
+                                files[file_idx].char_count = stats_msg.file_info.char_count;
+                                files[file_idx].file_size = stats_msg.file_info.file_size;
+                                files[file_idx].last_accessed = stats_msg.file_info.last_accessed;
+                                
+                                char stats_log[512];
+                                snprintf(stats_log, sizeof(stats_log),
+                                         "Updated stats for '%s': words=%d, chars=%d",
+                                         stats_msg.filename, stats_msg.file_info.word_count,
+                                         stats_msg.file_info.char_count);
+                                log_to_file(nm_log_file, "NM_SERVER", "INFO", stats_log);
+                            }
+                        }
                     } else {
                         storage_servers[ss_idx].active = 0;
                         
@@ -2076,6 +2097,25 @@ void* handle_client(void* arg) {
             
             char log_msg[512];
             if (ss_response.type == MSG_UNDO_FILE_ACK) {
+                // After successful undo, expect file statistics update from SS
+                Message stats_msg;
+                int stats_bytes = recv(storage_servers[ss_idx].socket_fd, &stats_msg, sizeof(Message), 0);
+                
+                if (stats_bytes > 0 && stats_msg.type == MSG_UPDATE_FILE_STATS) {
+                    // Update file statistics
+                    files[file_idx].word_count = stats_msg.file_info.word_count;
+                    files[file_idx].char_count = stats_msg.file_info.char_count;
+                    files[file_idx].file_size = stats_msg.file_info.file_size;
+                    files[file_idx].last_accessed = stats_msg.file_info.last_accessed;
+                    
+                    char stats_log[512];
+                    snprintf(stats_log, sizeof(stats_log),
+                             "Updated stats after UNDO for '%s': words=%d, chars=%d",
+                             stats_msg.filename, stats_msg.file_info.word_count,
+                             stats_msg.file_info.char_count);
+                    log_to_file(nm_log_file, "NM_SERVER", "INFO", stats_log);
+                }
+                
                 snprintf(log_msg, sizeof(log_msg), 
                          "UNDO request from '%s' for file '%s' - SUCCESS", 
                          cmd_msg.client_id, cmd_msg.filename);
@@ -2239,8 +2279,7 @@ void* handle_storage_server(void* arg) {
     }
     
     // Keep connection alive and monitor for disconnection
-    // We'll receive commands from NM to SS here in the future
-    // For now, we just monitor the connection
+    // Also handle incoming messages from storage server (like file stats updates)
     char ss_id_copy[MAX_ID_LENGTH];
     pthread_mutex_lock(&ss_mutex);
     int ss_idx = -1;
@@ -2253,12 +2292,37 @@ void* handle_storage_server(void* arg) {
     }
     pthread_mutex_unlock(&ss_mutex);
     
-    // Monitor connection - poll for disconnection
+    // Monitor connection and handle messages
     while (1) {
-        char check_buf[1];
-        int result = recv(ss_socket, check_buf, sizeof(check_buf), MSG_PEEK | MSG_DONTWAIT);
+        Message ss_msg;
         
-        if (result == 0 || (result < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+        // Non-blocking check for messages
+        int result = recv(ss_socket, &ss_msg, sizeof(Message), MSG_DONTWAIT);
+        
+        if (result == sizeof(Message)) {
+            // Received a message from storage server
+            if (ss_msg.type == MSG_UPDATE_FILE_STATS) {
+                // Update file statistics in name server
+                pthread_mutex_lock(&files_mutex);
+                
+                int file_idx = find_file_efficient(ss_msg.filename);
+                if (file_idx >= 0) {
+                    files[file_idx].word_count = ss_msg.file_info.word_count;
+                    files[file_idx].char_count = ss_msg.file_info.char_count;
+                    files[file_idx].file_size = ss_msg.file_info.file_size;
+                    files[file_idx].last_accessed = ss_msg.file_info.last_accessed;
+                    
+                    char log_msg[512];
+                    snprintf(log_msg, sizeof(log_msg),
+                             "Updated stats for '%s': words=%d, chars=%d, size=%ld",
+                             ss_msg.filename, ss_msg.file_info.word_count,
+                             ss_msg.file_info.char_count, ss_msg.file_info.file_size);
+                    log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+                }
+                
+                pthread_mutex_unlock(&files_mutex);
+            }
+        } else if (result == 0 || (result < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
             // Connection closed or error
             pthread_mutex_lock(&ss_mutex);
             if (ss_idx >= 0) {
