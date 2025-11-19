@@ -22,7 +22,6 @@ typedef struct {
 FileContent* parse_file_to_sentences(const char* filepath);
 FileContent* create_empty_file_content();
 int add_word_to_sentence(FileContent* content, int sentence_num, const char* word);
-int add_sentence_to_content(FileContent* content, char delimiter);
 int update_word_in_sentence(FileContent* content, int sentence_num, int word_index, const char* new_word);
 int write_content_to_file(const char* filepath, FileContent* content);
 void free_file_content(FileContent* content);
