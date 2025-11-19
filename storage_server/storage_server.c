@@ -5,6 +5,8 @@
 #include <sys/types.h>
 
 int nm_socket = -1;
+int client_listen_socket = -1;
+int client_port = 0;
 char ss_id[MAX_ID_LENGTH];
 char storage_path[MAX_PATH_LENGTH];
 int is_reconnect = 0;
@@ -40,13 +42,15 @@ int connect_to_name_server() {
     
     // Send registration or reconnection message
     Message reg_msg;
+    memset(&reg_msg, 0, sizeof(Message));
     reg_msg.type = is_reconnect ? MSG_SS_RECONNECT : MSG_SS_REGISTER;
     strncpy(reg_msg.ss_id, ss_id, MAX_ID_LENGTH - 1);
     strncpy(reg_msg.storage_path, storage_path, MAX_PATH_LENGTH - 1);
+    reg_msg.port = client_port;  // Send client connection port
     
     char log_msg[512];
-    snprintf(log_msg, sizeof(log_msg), "Sending %s request to Name Server", 
-             is_reconnect ? "reconnection" : "registration");
+    snprintf(log_msg, sizeof(log_msg), "Sending %s request to Name Server (client_port: %d)", 
+             is_reconnect ? "reconnection" : "registration", client_port);
     log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
     
     if (send(nm_socket, &reg_msg, sizeof(Message), 0) < 0) {
@@ -475,6 +479,236 @@ int verify_storage_path() {
     }
 }
 
+// Handle streaming request from a client
+void* handle_client_stream(void* arg) {
+    int client_socket = *(int*)arg;
+    free(arg);
+    
+    Message msg;
+    int bytes_received = recv(client_socket, &msg, sizeof(Message), 0);
+    
+    if (bytes_received <= 0) {
+        log_error("STORAGE_SERVER", "Failed to receive stream request from client");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to receive stream request");
+        close(client_socket);
+        return NULL;
+    }
+    
+    if (msg.type == MSG_STREAM_REQUEST) {
+        char log_msg[512];
+        snprintf(log_msg, sizeof(log_msg), "Stream request from client '%s' for file '%s'", 
+                 msg.client_id, msg.filename);
+        log_message("STORAGE_SERVER", log_msg);
+        log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+        
+        // Construct full file path
+        char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+        snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+        
+        // Open the file
+        FILE* file = fopen(filepath, "r");
+        if (file == NULL) {
+            Message error_msg;
+            memset(&error_msg, 0, sizeof(Message));
+            error_msg.type = MSG_STREAM_ERROR;
+            snprintf(error_msg.message, sizeof(error_msg.message), 
+                     "Failed to open file: %s", strerror(errno));
+            send(client_socket, &error_msg, sizeof(Message), 0);
+            
+            snprintf(log_msg, sizeof(log_msg), "Failed to stream file '%s': %s", 
+                     msg.filename, strerror(errno));
+            log_error("STORAGE_SERVER", log_msg);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", log_msg);
+            close(client_socket);
+            return NULL;
+        }
+        
+        // Read file content
+        char content[BUFFER_SIZE];
+        size_t bytes_read = fread(content, 1, BUFFER_SIZE - 1, file);
+        content[bytes_read] = '\0';
+        fclose(file);
+        
+        if (bytes_read == 0) {
+            // Empty file
+            Message end_msg;
+            memset(&end_msg, 0, sizeof(Message));
+            end_msg.type = MSG_STREAM_END;
+            strcpy(end_msg.message, "End of stream (empty file)");
+            send(client_socket, &end_msg, sizeof(Message), 0);
+            
+            log_message("STORAGE_SERVER", "Streamed empty file");
+            log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "Stream completed (empty file)");
+            close(client_socket);
+            return NULL;
+        }
+        
+        // Parse content into words
+        char* word_start = content;
+        char* ptr = content;
+        int word_count = 0;
+        
+        while (*ptr != '\0') {
+            // Skip whitespace
+            while (*ptr != '\0' && (*ptr == ' ' || *ptr == '\t' || *ptr == '\n' || *ptr == '\r')) {
+                ptr++;
+            }
+            
+            if (*ptr == '\0') break;
+            
+            word_start = ptr;
+            
+            // Find end of word
+            while (*ptr != '\0' && *ptr != ' ' && *ptr != '\t' && *ptr != '\n' && *ptr != '\r') {
+                ptr++;
+            }
+            
+            // Extract word
+            char word[256];
+            int word_len = ptr - word_start;
+            if (word_len >= 256) word_len = 255;
+            strncpy(word, word_start, word_len);
+            word[word_len] = '\0';
+            
+            // Send word to client
+            Message word_msg;
+            memset(&word_msg, 0, sizeof(Message));
+            word_msg.type = MSG_STREAM_WORD;
+            strncpy(word_msg.message, word, sizeof(word_msg.message) - 1);
+            
+            if (send(client_socket, &word_msg, sizeof(Message), 0) < 0) {
+                log_error("STORAGE_SERVER", "Failed to send word to client");
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Stream interrupted");
+                close(client_socket);
+                return NULL;
+            }
+            
+            word_count++;
+            
+            // Sleep for 0.1 seconds (100ms)
+            usleep(100000);
+        }
+        
+        // Send end of stream message
+        Message end_msg;
+        memset(&end_msg, 0, sizeof(Message));
+        end_msg.type = MSG_STREAM_END;
+        snprintf(end_msg.message, sizeof(end_msg.message), 
+                 "End of stream (%d words)", word_count);
+        send(client_socket, &end_msg, sizeof(Message), 0);
+        
+        snprintf(log_msg, sizeof(log_msg), 
+                 "Stream completed for file '%s' (%d words sent)", 
+                 msg.filename, word_count);
+        log_message("STORAGE_SERVER", log_msg);
+        log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
+    }
+    
+    // Proper TCP connection teardown (FIN-ACK handshake)
+    shutdown(client_socket, SHUT_RDWR);
+    close(client_socket);
+    return NULL;
+}
+
+// Thread to handle incoming client connections for streaming
+void* handle_client_connections(void* arg) {
+    (void)arg;
+    
+    while (1) {
+        struct sockaddr_in client_addr;
+        socklen_t addr_len = sizeof(client_addr);
+        
+        int* client_socket = malloc(sizeof(int));
+        *client_socket = accept(client_listen_socket, (struct sockaddr*)&client_addr, &addr_len);
+        
+        if (*client_socket < 0) {
+            log_error("STORAGE_SERVER", "Failed to accept client connection");
+            log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to accept client connection");
+            free(client_socket);
+            continue;
+        }
+        
+        char conn_log[256];
+        snprintf(conn_log, sizeof(conn_log), "Client connected from %s:%d for streaming", 
+                 inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
+        log_message("STORAGE_SERVER", conn_log);
+        log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", conn_log);
+        
+        // Handle in a separate thread
+        pthread_t thread_id;
+        if (pthread_create(&thread_id, NULL, handle_client_stream, client_socket) != 0) {
+            log_error("STORAGE_SERVER", "Failed to create client handler thread");
+            log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to create client handler thread");
+            close(*client_socket);
+            free(client_socket);
+        } else {
+            pthread_detach(thread_id);
+        }
+    }
+    
+    return NULL;
+}
+
+// Initialize client listening socket
+int init_client_listener() {
+    struct sockaddr_in server_addr;
+    
+    // Create socket
+    client_listen_socket = socket(AF_INET, SOCK_STREAM, 0);
+    if (client_listen_socket < 0) {
+        log_error("STORAGE_SERVER", "Failed to create client listening socket");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to create client listening socket");
+        return -1;
+    }
+    
+    // Set socket options
+    int opt = 1;
+    if (setsockopt(client_listen_socket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
+        log_error("STORAGE_SERVER", "Failed to set socket options");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to set socket options");
+        close(client_listen_socket);
+        return -1;
+    }
+    
+    // Bind to any available port (let OS choose)
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_addr.s_addr = INADDR_ANY;
+    server_addr.sin_port = 0;  // Let OS assign port
+    
+    if (bind(client_listen_socket, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
+        log_error("STORAGE_SERVER", "Failed to bind client listening socket");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to bind client listening socket");
+        close(client_listen_socket);
+        return -1;
+    }
+    
+    // Get the assigned port
+    socklen_t addr_len = sizeof(server_addr);
+    if (getsockname(client_listen_socket, (struct sockaddr*)&server_addr, &addr_len) < 0) {
+        log_error("STORAGE_SERVER", "Failed to get socket name");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to get socket name");
+        close(client_listen_socket);
+        return -1;
+    }
+    client_port = ntohs(server_addr.sin_port);
+    
+    // Listen for connections
+    if (listen(client_listen_socket, 10) < 0) {
+        log_error("STORAGE_SERVER", "Failed to listen on client socket");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to listen on client socket");
+        close(client_listen_socket);
+        return -1;
+    }
+    
+    char log_msg[256];
+    snprintf(log_msg, sizeof(log_msg), "Client listening socket initialized on port %d", client_port);
+    log_message("STORAGE_SERVER", log_msg);
+    log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", log_msg);
+    
+    return 0;
+}
+
 // Periodic cleanup thread for expired locks
 void* lock_cleanup_thread(void* arg) {
     (void)arg;  // Suppress unused parameter warning
@@ -598,6 +832,14 @@ int main(int argc, char* argv[]) {
         }
     }
     
+    // Initialize client listening socket for streaming
+    if (init_client_listener() < 0) {
+        log_error("STORAGE_SERVER", "Failed to initialize client listener");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to initialize client listener");
+        if (ss_log_file) fclose(ss_log_file);
+        exit(EXIT_FAILURE);
+    }
+    
     // Connect to name server
     if (connect_to_name_server() < 0) {
         log_error("STORAGE_SERVER", "Failed to establish connection with Name Server");
@@ -625,6 +867,18 @@ int main(int argc, char* argv[]) {
         exit(EXIT_FAILURE);
     }
     pthread_detach(nm_handler_thread);
+    
+    // Start thread to handle client connections for streaming
+    pthread_t client_handler_thread;
+    if (pthread_create(&client_handler_thread, NULL, handle_client_connections, NULL) != 0) {
+        log_error("STORAGE_SERVER", "Failed to create client connection handler thread");
+        log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to create client connection handler thread");
+        if (ss_log_file) fclose(ss_log_file);
+        exit(EXIT_FAILURE);
+    }
+    pthread_detach(client_handler_thread);
+    log_message("STORAGE_SERVER", "Client connection handler thread started");
+    log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", "Client connection handler thread started");
     
     // Start periodic lock cleanup thread
     pthread_t cleanup_thread;

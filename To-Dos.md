@@ -71,10 +71,12 @@ A structured roadmap with completion tracking and implementation notes.
   - NM resolves which SS holds the file  
   - SS sends content  
 
-- [ ] **Stream contents of a specific file**  
-  - For large files  
-  - Chunked transmission  
-  - Useful for media files, logs, or long text files  
+- [x] **Stream contents of a specific file**  
+  - Word-by-word streaming with 0.1 second delay
+  - Direct client-to-storage-server connection
+  - TCP 3-way handshake for connection establishment
+  - TCP 4-way handshake for proper connection teardown
+  - Graceful error handling if SS disconnects mid-stream  
 
 ---
 
@@ -86,7 +88,7 @@ A structured roadmap with completion tracking and implementation notes.
   - ACL (Access Control List) or UNIX-like model  
   - Store permissions within NM metadata  
 
-- [ ] **Write to a file (with concurrency)**  
+- [x] **Write to a file (with concurrency)**  
   - Locking mechanism  
     - Exclusive lock (write lock)  
     - Shared locks (read lock)  

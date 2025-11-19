@@ -65,6 +65,7 @@ To reconnect an existing client:
 - `CREATE <filename>` - Create a new file
 - `DELETE <filename>` - Delete a file (owner only)
 - `READ <filename>` - Read and display the complete contents of a file
+- `STREAM <filename>` - Stream file contents word-by-word with 0.1s delay between words
 - `WRITE <filename> <sentence_number>` - Edit a file at the word level with sentence-level locking
 - `VIEW` - View files you own or have access to
 - `VIEW -a` - View all files in the system
@@ -98,6 +99,10 @@ To reconnect an existing client:
 ✅ **Error Handling** - Comprehensive error messages for all failure scenarios
 ✅ **Active Server Tracking** - Only shows files from currently connected storage servers
 ✅ **Automatic Failover** - If a storage server disconnects, file creation automatically tries next available server
+✅ **File Streaming (STREAM)** - Direct client-to-storage-server connection for word-by-word streaming with 0.1s delay
+  - Proper TCP 3-way handshake for connection establishment (SYN, SYN-ACK, ACK)
+  - Proper TCP 4-way handshake for connection teardown (FIN, ACK, FIN, ACK)
+  - Graceful error handling if storage server disconnects mid-stream
 ✅ **Disconnection Detection** - System detects when storage servers disconnect and marks them inactive
 ✅ **Efficient File Search** - Trie data structure for O(m) file lookup (m = filename length)
 ✅ **Search Caching** - LRU cache for frequently accessed files with automatic invalidation

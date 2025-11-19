@@ -21,6 +21,7 @@ typedef struct {
     struct sockaddr_in address;
     int active;
     int file_count;  // Track number of files stored
+    int client_port;  // Port for direct client connections
 } StorageServerInfo;
 
 // Global data extern declarations

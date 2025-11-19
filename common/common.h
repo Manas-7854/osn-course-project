@@ -59,7 +59,14 @@ typedef enum {
     MSG_WRITE_UPDATE_WORD,       // Client → NM → SS: Update word
     MSG_WRITE_UPDATE_ACK,        // SS → NM → Client: Update successful
     MSG_WRITE_RELEASE_LOCK,      // Client → NM → SS: Release lock (ETIRW)
-    MSG_WRITE_RELEASE_ACK        // SS → NM → Client: Lock released
+    MSG_WRITE_RELEASE_ACK,       // SS → NM → Client: Lock released
+    // STREAM operation messages
+    MSG_STREAM_FILE,             // Client → NM: Request to stream file
+    MSG_STREAM_FILE_RESPONSE,    // NM → Client: SS info for direct connection
+    MSG_STREAM_REQUEST,          // Client → SS: Request streaming
+    MSG_STREAM_WORD,             // SS → Client: Stream a word
+    MSG_STREAM_END,              // SS → Client: End of stream
+    MSG_STREAM_ERROR             // SS → Client: Error during streaming
 } MessageType;
 
 // File Access Rights
@@ -103,6 +110,7 @@ typedef struct {
     char ss_id[MAX_ID_LENGTH];
     char storage_path[MAX_PATH_LENGTH];
     int port;
+    char ss_ip[INET_ADDRSTRLEN];  // IP address for SS direct connection
     char message[BUFFER_SIZE];
     int status;  // Generic status field (0 = failure, 1 = success)
     // For file operations

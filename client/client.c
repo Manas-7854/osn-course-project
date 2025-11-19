@@ -378,6 +378,136 @@ void handle_list_command() {
     }
 }
 
+void handle_stream_command(char* filename) {
+    if (!filename || strlen(filename) == 0) {
+        printf("Error: Filename is required\n");
+        printf("Usage: STREAM <filename>\n");
+        return;
+    }
+    
+    // Step 1: Request streaming info from Name Server
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_STREAM_FILE;
+    strncpy(msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send STREAM request");
+        printf("Error: Failed to send STREAM request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response with SS connection info
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_ERROR) {
+        printf("%s\n", response.message);
+        return;
+    }
+    
+    if (response.type != MSG_STREAM_FILE_RESPONSE || response.status != 1) {
+        printf("Error: Unexpected response from Name Server\n");
+        return;
+    }
+    
+    printf("Connecting to Storage Server '%s' at %s:%d for streaming...\n", 
+           response.ss_id, response.ss_ip, response.port);
+    
+    // Step 2: Establish direct TCP connection to Storage Server (3-way handshake)
+    int ss_socket = socket(AF_INET, SOCK_STREAM, 0);
+    if (ss_socket < 0) {
+        log_error("CLIENT", "Failed to create socket for SS connection");
+        printf("Error: Failed to create socket for Storage Server connection\n");
+        return;
+    }
+    
+    struct sockaddr_in ss_addr;
+    memset(&ss_addr, 0, sizeof(ss_addr));
+    ss_addr.sin_family = AF_INET;
+    ss_addr.sin_port = htons(response.port);
+    
+    if (inet_pton(AF_INET, response.ss_ip, &ss_addr.sin_addr) <= 0) {
+        log_error("CLIENT", "Invalid SS IP address");
+        printf("Error: Invalid Storage Server IP address\n");
+        close(ss_socket);
+        return;
+    }
+    
+    // TCP 3-way handshake (SYN, SYN-ACK, ACK) handled by connect()
+    if (connect(ss_socket, (struct sockaddr*)&ss_addr, sizeof(ss_addr)) < 0) {
+        log_error("CLIENT", "Failed to connect to Storage Server");
+        printf("Error: Failed to connect to Storage Server at %s:%d\n", 
+               response.ss_ip, response.port);
+        printf("The storage server might be down. Please try again later.\n");
+        close(ss_socket);
+        return;
+    }
+    
+    printf("Connected to Storage Server successfully!\n");
+    
+    // Step 3: Send stream request to SS
+    Message stream_req;
+    memset(&stream_req, 0, sizeof(Message));
+    stream_req.type = MSG_STREAM_REQUEST;
+    strncpy(stream_req.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(stream_req.client_id, client_id, MAX_ID_LENGTH - 1);
+    
+    if (send(ss_socket, &stream_req, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send stream request to SS");
+        printf("Error: Failed to send stream request to Storage Server\n");
+        close(ss_socket);
+        return;
+    }
+    
+    // Step 4: Receive and display streamed words
+    printf("\n=== Streaming content of '%s' ===\n", filename);
+    
+    int word_count = 0;
+    while (1) {
+        Message word_msg;
+        int word_bytes = recv(ss_socket, &word_msg, sizeof(Message), 0);
+        
+        if (word_bytes <= 0) {
+            printf("\n\nError: Connection to Storage Server lost during streaming\n");
+            log_error("CLIENT", "Connection lost during streaming");
+            break;
+        }
+        
+        if (word_msg.type == MSG_STREAM_ERROR) {
+            printf("\n\nError: %s\n", word_msg.message);
+            log_error("CLIENT", word_msg.message);
+            break;
+        }
+        
+        if (word_msg.type == MSG_STREAM_END) {
+            printf("\n\n=== End of stream ===\n");
+            printf("%s\n\n", word_msg.message);
+            break;
+        }
+        
+        if (word_msg.type == MSG_STREAM_WORD) {
+            printf("%s ", word_msg.message);
+            fflush(stdout);
+            word_count++;
+        }
+    }
+    
+    // Step 5: Proper TCP connection teardown (4-way handshake: FIN, ACK, FIN, ACK)
+    // shutdown() initiates the teardown, close() completes it
+    shutdown(ss_socket, SHUT_RDWR);
+    close(ss_socket);
+    
+    printf("Disconnected from Storage Server.\n");
+}
+
 void handle_write_command(char* filename, char* sentence_num_str) {
     if (!filename || strlen(filename) == 0 || !sentence_num_str || strlen(sentence_num_str) == 0) {
         printf("Error: Filename and sentence number are required\n");
@@ -554,6 +684,7 @@ void print_menu() {
     printf("  DELETE <filename>       - Delete a file (owner only)\n");
     printf("  READ <filename>         - Read and display file contents\n");
     printf("  WRITE <filename> <sentence_num> - Edit a sentence word-by-word\n");
+    printf("  STREAM <filename>       - Stream file contents word-by-word\n");
     printf("  VIEW [flags]            - View files (flags: -a for all, -l for details)\n");
     printf("  INFO <filename>         - Show detailed information about a file\n");
     printf("  LIST                    - List all registered users\n");
@@ -694,6 +825,13 @@ int main(int argc, char* argv[]) {
             fflush(stdout);
         } else if (strcmp(command, "LIST") == 0) {
             handle_list_command();
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "STREAM ", 7) == 0) {
+            char* filename = command + 7;
+            // Trim leading spaces
+            while (*filename == ' ') filename++;
+            handle_stream_command(filename);
             printf("> ");
             fflush(stdout);
         } else {

@@ -1032,6 +1032,109 @@ void* handle_client(void* arg) {
             
             pthread_mutex_unlock(&ss_mutex);
             pthread_mutex_unlock(&files_mutex);
+        } else if (cmd_msg.type == MSG_STREAM_FILE) {
+            // Handle STREAM FILE request
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg), "STREAM request from client '%s' for file '%s'", 
+                     cmd_msg.client_id, cmd_msg.filename);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "REQUEST", log_msg);
+            
+            // Find file using efficient search
+            pthread_mutex_unlock(&files_mutex);
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            pthread_mutex_lock(&files_mutex);
+            
+            if (file_idx < 0) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg), "STREAM failed: File '%s' not found", cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Check if user has read access
+            if (!has_file_access(&files[file_idx], cmd_msg.client_id, ACCESS_READ)) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: You don't have read access to file '%s'", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg), 
+                         "STREAM denied: User '%s' lacks read access to file '%s'", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Find the storage server that has this file
+            int ss_idx = find_ss_by_id(files[file_idx].ss_id);
+            
+            if (ss_idx < 0 || !storage_servers[ss_idx].active) {
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message), 
+                         "Error: Storage server for file '%s' is not available", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg), 
+                         "STREAM failed: Storage server for file '%s' is not available", 
+                         cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Update last accessed time
+            files[file_idx].last_accessed = time(NULL);
+            
+            // Send storage server connection info to client
+            response.type = MSG_STREAM_FILE_RESPONSE;
+            response.status = 1;
+            strncpy(response.ss_id, storage_servers[ss_idx].ss_id, MAX_ID_LENGTH - 1);
+            response.port = storage_servers[ss_idx].client_port;
+            strncpy(response.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            // Get SS IP address (from the storage server's socket connection)
+            struct sockaddr_in ss_addr;
+            socklen_t addr_len = sizeof(ss_addr);
+            if (getpeername(storage_servers[ss_idx].socket_fd, (struct sockaddr*)&ss_addr, &addr_len) == 0) {
+                strncpy(response.ss_ip, inet_ntoa(ss_addr.sin_addr), INET_ADDRSTRLEN - 1);
+            } else {
+                // Fallback to localhost
+                strncpy(response.ss_ip, "127.0.0.1", INET_ADDRSTRLEN - 1);
+            }
+            
+            send(client_socket, &response, sizeof(Message), 0);
+            
+            snprintf(log_msg, sizeof(log_msg), 
+                     "STREAM request approved: Client '%s' directed to SS '%s' at %s:%d for file '%s'", 
+                     cmd_msg.client_id, storage_servers[ss_idx].ss_id, 
+                     response.ss_ip, response.port, cmd_msg.filename);
+            log_message("NM_SERVER", log_msg);
+            log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
         }
     }
     
@@ -1114,12 +1217,13 @@ void* handle_storage_server(void* arg) {
         strncpy(storage_servers[ss_count].storage_path, msg.storage_path, MAX_PATH_LENGTH - 1);
         storage_servers[ss_count].active = 1;
         storage_servers[ss_count].file_count = 0;
+        storage_servers[ss_count].client_port = msg.port;  // Store client connection port
         ss_count++;
         
         char log_msg[512];
         snprintf(log_msg, sizeof(log_msg), 
-                 "Storage Server '%s' registered successfully with path '%s' (Total: %d)", 
-                 msg.ss_id, msg.storage_path, ss_count);
+                 "Storage Server '%s' registered successfully with path '%s' and client port %d (Total: %d)", 
+                 msg.ss_id, msg.storage_path, msg.port, ss_count);
         log_message("NM_SERVER", log_msg);
         log_to_file(nm_log_file, "NM_SERVER", "REQUEST", "Storage server registration request received");
         log_to_file(nm_log_file, "NM_SERVER", "ACK", log_msg);
@@ -1158,9 +1262,11 @@ void* handle_storage_server(void* arg) {
         close(storage_servers[existing_idx].socket_fd);
         storage_servers[existing_idx].socket_fd = ss_socket;
         storage_servers[existing_idx].active = 1;
+        storage_servers[existing_idx].client_port = msg.port;  // Update client connection port
         
         char log_msg[512];
-        snprintf(log_msg, sizeof(log_msg), "Storage Server '%s' reconnected successfully", msg.ss_id);
+        snprintf(log_msg, sizeof(log_msg), "Storage Server '%s' reconnected successfully with client port %d", 
+                 msg.ss_id, msg.port);
         log_message("NM_SERVER", log_msg);
         log_to_file(nm_log_file, "NM_SERVER", "REQUEST", "Storage server reconnection request received");
         log_to_file(nm_log_file, "NM_SERVER", "ACK", log_msg);
