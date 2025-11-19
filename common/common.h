@@ -86,7 +86,11 @@ typedef enum {
     MSG_APPROVEREQUEST,          // Client → NM: Approve an access request
     MSG_APPROVEREQUEST_ACK,      // NM → Client: Request approved
     MSG_REJECTREQUEST,           // Client → NM: Reject an access request
-    MSG_REJECTREQUEST_ACK        // NM → Client: Request rejected
+    MSG_REJECTREQUEST_ACK,       // NM → Client: Request rejected
+    // UNDO operation messages
+    MSG_UNDO_FILE,               // Client → NM: Request to undo last change
+    MSG_UNDO_FILE_ACK,           // NM/SS → Client: Undo successful
+    MSG_UNDO_FILE_ERROR          // NM/SS → Client: Undo failed (no history)
 } MessageType;
 
 // File Access Rights

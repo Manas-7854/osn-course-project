@@ -135,6 +135,44 @@ void handle_delete_command(char* filename) {
     }
 }
 
+void handle_undo_command(char* filename) {
+    if (!filename || strlen(filename) == 0) {
+        printf("Error: Filename is required\n");
+        printf("Usage: UNDO <filename>\n");
+        return;
+    }
+    
+    Message msg;
+    memset(&msg, 0, sizeof(Message));
+    msg.type = MSG_UNDO_FILE;
+    strncpy(msg.filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(msg.client_id, client_id, MAX_ID_LENGTH - 1);
+    
+    if (send(nm_socket, &msg, sizeof(Message), 0) < 0) {
+        log_error("CLIENT", "Failed to send UNDO request");
+        printf("Error: Failed to send UNDO request to Name Server\n");
+        return;
+    }
+    
+    // Wait for response
+    Message response;
+    int bytes = recv(nm_socket, &response, sizeof(Message), 0);
+    
+    if (bytes <= 0) {
+        log_error("CLIENT", "Failed to receive response from Name Server");
+        printf("Error: Connection to Name Server lost\n");
+        return;
+    }
+    
+    if (response.type == MSG_UNDO_FILE_ACK) {
+        printf("✓ %s\n", response.message);
+    } else if (response.type == MSG_UNDO_FILE_ERROR) {
+        printf("Error: %s\n", response.message);
+    } else if (response.type == MSG_ERROR) {
+        printf("Error: %s\n", response.message);
+    }
+}
+
 void handle_read_command(char* filename) {
     if (!filename || strlen(filename) == 0) {
         printf("Error: Filename is required\n");
@@ -1127,6 +1165,7 @@ void print_menu() {
     printf("  DELETE <filename>       - Delete a file (owner only)\n");
     printf("  READ <filename>         - Read and display file contents\n");
     printf("  WRITE <filename> <sentence_num> - Edit a sentence word-by-word\n");
+    printf("  UNDO <filename>         - Revert the last change made to a file\n");
     printf("  STREAM <filename>       - Stream file contents word-by-word\n");
     printf("  EXEC <filename>         - Execute file contents as shell commands\n");
     printf("  VIEW [flags]            - View files (flags: -a for all, -l for details)\n");
@@ -1235,6 +1274,13 @@ int main(int argc, char* argv[]) {
             // Trim leading spaces
             while (*filename == ' ') filename++;
             handle_delete_command(filename);
+            printf("> ");
+            fflush(stdout);
+        } else if (strncmp(command, "UNDO ", 5) == 0) {
+            char* filename = command + 5;
+            // Trim leading spaces
+            while (*filename == ' ') filename++;
+            handle_undo_command(filename);
             printf("> ");
             fflush(stdout);
         } else if (strncmp(command, "READ ", 5) == 0) {

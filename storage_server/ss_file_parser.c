@@ -537,3 +537,128 @@ char* get_sentence_as_string(FileContent* content, int sentence_num) {
     
     return result;
 }
+
+/**
+ * Save a backup of the file before modifying it (for UNDO functionality)
+ * 
+ * @param filepath   Path to the file to backup
+ * 
+ * @return 0 on success, -1 on error
+ * 
+ * This function creates a backup copy of the file with a .backup extension.
+ * Only one level of undo is maintained - each backup overwrites the previous one.
+ */
+int save_backup_before_write(const char* filepath) {
+    if (!filepath) {
+        return -1;
+    }
+    
+    // Create backup filename
+    char backup_path[MAX_PATH_LENGTH + 20];
+    snprintf(backup_path, sizeof(backup_path), "%s.backup", filepath);
+    
+    // Open source file
+    FILE* src = fopen(filepath, "r");
+    if (!src) {
+        // If file doesn't exist, create empty backup
+        FILE* backup = fopen(backup_path, "w");
+        if (backup) {
+            fclose(backup);
+            return 0;
+        }
+        return -1;
+    }
+    
+    // Open backup file
+    FILE* dst = fopen(backup_path, "w");
+    if (!dst) {
+        fclose(src);
+        return -1;
+    }
+    
+    // Copy content
+    char buffer[4096];
+    size_t bytes;
+    while ((bytes = fread(buffer, 1, sizeof(buffer), src)) > 0) {
+        if (fwrite(buffer, 1, bytes, dst) != bytes) {
+            fclose(src);
+            fclose(dst);
+            return -1;
+        }
+    }
+    
+    fclose(src);
+    fclose(dst);
+    return 0;
+}
+
+/**
+ * Restore file from backup (for UNDO functionality)
+ * 
+ * @param filepath   Path to the file to restore
+ * 
+ * @return 0 on success, -1 on error
+ * 
+ * This function restores the file from its .backup version.
+ * After successful restore, the backup file is kept for potential redo.
+ */
+int restore_from_backup(const char* filepath) {
+    if (!filepath) {
+        return -1;
+    }
+    
+    // Create backup filename
+    char backup_path[MAX_PATH_LENGTH + 20];
+    snprintf(backup_path, sizeof(backup_path), "%s.backup", filepath);
+    
+    // Check if backup exists
+    FILE* backup = fopen(backup_path, "r");
+    if (!backup) {
+        return -1;  // No backup available
+    }
+    
+    // Open destination file
+    FILE* dst = fopen(filepath, "w");
+    if (!dst) {
+        fclose(backup);
+        return -1;
+    }
+    
+    // Copy content from backup to main file
+    char buffer[4096];
+    size_t bytes;
+    while ((bytes = fread(buffer, 1, sizeof(buffer), backup)) > 0) {
+        if (fwrite(buffer, 1, bytes, dst) != bytes) {
+            fclose(backup);
+            fclose(dst);
+            return -1;
+        }
+    }
+    
+    fclose(backup);
+    fclose(dst);
+    return 0;
+}
+
+/**
+ * Check if a backup exists for the file
+ * 
+ * @param filepath   Path to the file to check
+ * 
+ * @return 1 if backup exists, 0 otherwise
+ */
+int has_backup(const char* filepath) {
+    if (!filepath) {
+        return 0;
+    }
+    
+    char backup_path[MAX_PATH_LENGTH + 20];
+    snprintf(backup_path, sizeof(backup_path), "%s.backup", filepath);
+    
+    FILE* backup = fopen(backup_path, "r");
+    if (backup) {
+        fclose(backup);
+        return 1;
+    }
+    return 0;
+}

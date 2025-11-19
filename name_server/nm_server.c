@@ -1939,6 +1939,158 @@ void* handle_client(void* arg) {
             access_request_count--;
             
             pthread_mutex_unlock(&requests_mutex);
+            
+        } else if (cmd_msg.type == MSG_UNDO_FILE) {
+            // Handle UNDO request - revert last change to a file
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            strncpy(response.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            
+            // Find the file
+            int file_idx = find_file_efficient(cmd_msg.filename);
+            
+            if (file_idx == -1) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: File '%s' not found", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "UNDO request from '%s' for file '%s' - file not found", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                continue;
+            }
+            
+            pthread_mutex_lock(&files_mutex);
+            pthread_mutex_lock(&ss_mutex);
+            
+            // Check write access (user must have write permission to undo)
+            if (!has_file_access(&files[file_idx], cmd_msg.client_id, ACCESS_WRITE)) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: You don't have write permission for file '%s'", cmd_msg.filename);
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "UNDO request from '%s' for file '%s' - permission denied", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "DENIED", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Find storage server
+            int ss_idx = -1;
+            for (int i = 0; i < MAX_STORAGE_SERVERS; i++) {
+                if (storage_servers[i].socket_fd > 0 && 
+                    strcmp(storage_servers[i].ss_id, files[file_idx].ss_id) == 0) {
+                    ss_idx = i;
+                    break;
+                }
+            }
+            
+            if (ss_idx == -1 || !storage_servers[ss_idx].active) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server for this file is not available");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "UNDO request from '%s' for file '%s' - storage server unavailable", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Forward undo request to storage server
+            Message ss_msg;
+            memset(&ss_msg, 0, sizeof(Message));
+            ss_msg.type = MSG_UNDO_FILE;
+            strncpy(ss_msg.filename, cmd_msg.filename, MAX_FILENAME_LENGTH - 1);
+            strncpy(ss_msg.client_id, cmd_msg.client_id, MAX_USERNAME_LENGTH - 1);
+            
+            if (send(storage_servers[ss_idx].socket_fd, &ss_msg, sizeof(Message), 0) < 0) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Failed to communicate with storage server");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                storage_servers[ss_idx].active = 0;
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "UNDO request from '%s' for file '%s' - SS communication failed", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Wait for undo response from SS
+            Message ss_response;
+            int ss_bytes = recv(storage_servers[ss_idx].socket_fd, &ss_response, sizeof(Message), 0);
+            
+            if (ss_bytes <= 0) {
+                response.type = MSG_ERROR;
+                response.status = 0;
+                snprintf(response.message, sizeof(response.message), 
+                        "Error: Storage server failed to respond");
+                send(client_socket, &response, sizeof(Message), 0);
+                
+                storage_servers[ss_idx].active = 0;
+                
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg), 
+                         "UNDO request from '%s' for file '%s' - SS no response", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                
+                pthread_mutex_unlock(&ss_mutex);
+                pthread_mutex_unlock(&files_mutex);
+                continue;
+            }
+            
+            // Forward response to client
+            send(client_socket, &ss_response, sizeof(Message), 0);
+            
+            char log_msg[512];
+            if (ss_response.type == MSG_UNDO_FILE_ACK) {
+                snprintf(log_msg, sizeof(log_msg), 
+                         "UNDO request from '%s' for file '%s' - SUCCESS", 
+                         cmd_msg.client_id, cmd_msg.filename);
+                log_message("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+            } else {
+                snprintf(log_msg, sizeof(log_msg), 
+                         "UNDO request from '%s' for file '%s' - FAILED: %s", 
+                         cmd_msg.client_id, cmd_msg.filename, ss_response.message);
+                log_error("NM_SERVER", log_msg);
+                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+            }
+            
+            pthread_mutex_unlock(&ss_mutex);
+            pthread_mutex_unlock(&files_mutex);
         }
     }
     

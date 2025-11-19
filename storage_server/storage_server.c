@@ -264,11 +264,17 @@ void* handle_nm_messages(void* arg) {
                                                    msg.client_id);
             
             if (lock_result == 0) {
+                // Lock acquired successfully - save backup for undo
+                if (save_backup_before_write(filepath) != 0) {
+                    log_to_file(ss_log_file, "STORAGE_SERVER", "WARNING", 
+                               "Failed to create backup, continuing anyway");
+                }
+                
                 response.type = MSG_WRITE_LOCK_ACK;
                 snprintf(response.message, sizeof(response.message),
                         "Lock acquired on sentence %d of file '%s'",
                         msg.sentence_number, msg.filename);
-                log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "Lock acquired");
+                log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "Lock acquired and backup saved");
             } else if (lock_result == -2) {
                 response.type = MSG_WRITE_LOCK_DENIED;
                 char* owner = get_lock_owner(msg.filename, msg.sentence_number);
@@ -347,7 +353,8 @@ void* handle_nm_messages(void* arg) {
             
             // Check if sentence number is valid for this file
             // Note: Empty files now have 1 empty sentence (sentence 0)
-            if (msg.sentence_number >= content->sentence_count) {
+            // If sentence number is exactly equal to sentence_count, we create a new sentence
+            if (msg.sentence_number > content->sentence_count) {
                 response.type = MSG_ERROR;
                 snprintf(response.message, sizeof(response.message),
                         "Sentence number %d out of range (file has %d sentences)",
@@ -356,6 +363,45 @@ void* handle_nm_messages(void* arg) {
                 free_file_content(content);
                 log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Sentence number out of range");
                 continue;
+            }
+            
+            // If sentence number equals sentence_count, automatically add a new sentence
+            if (msg.sentence_number == content->sentence_count) {
+                // Reallocate sentences array to accommodate new sentence
+                Sentence* new_sentences = realloc(content->sentences, 
+                                                 sizeof(Sentence) * (content->sentence_count + 1));
+                if (!new_sentences) {
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message),
+                            "Memory allocation failed");
+                    send(nm_socket, &response, sizeof(Message), 0);
+                    free_file_content(content);
+                    log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Memory allocation failed");
+                    continue;
+                }
+                
+                content->sentences = new_sentences;
+                
+                // Initialize the new sentence with empty words array
+                Sentence* new_sentence = &content->sentences[content->sentence_count];
+                new_sentence->words = malloc(sizeof(char*) * MAX_WORDS_PER_SENTENCE);
+                if (!new_sentence->words) {
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message),
+                            "Memory allocation failed for words");
+                    send(nm_socket, &response, sizeof(Message), 0);
+                    free_file_content(content);
+                    log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Memory allocation failed for words");
+                    continue;
+                }
+                new_sentence->word_count = 0;
+                new_sentence->delimiter = '.';
+                
+                content->sentence_count++;
+                
+                char log_msg[256];
+                snprintf(log_msg, sizeof(log_msg), "Auto-created sentence %d", msg.sentence_number);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", log_msg);
             }
             
             // Update word
@@ -505,6 +551,62 @@ void* handle_nm_messages(void* arg) {
             }
             
             send(nm_socket, &response, sizeof(Message), 0);
+            
+        } else if (msg.type == MSG_UNDO_FILE) {
+            // Handle UNDO request
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg),
+                     "UNDO request for file '%s' by user '%s'",
+                     msg.filename, msg.client_id);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+            
+            Message response;
+            memset(&response, 0, sizeof(Message));
+            strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+            response.filename[MAX_FILENAME_LENGTH - 1] = '\0';
+            
+            // Build file path
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            // Check if file exists
+            FILE* test_file = fopen(filepath, "r");
+            if (!test_file) {
+                response.type = MSG_UNDO_FILE_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "File '%s' not found", msg.filename);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "File not found");
+                continue;
+            }
+            fclose(test_file);
+            
+            // Check if backup exists
+            if (!has_backup(filepath)) {
+                response.type = MSG_UNDO_FILE_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "No undo history available for '%s'", msg.filename);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "No backup available");
+                continue;
+            }
+            
+            // Restore from backup
+            if (restore_from_backup(filepath) != 0) {
+                response.type = MSG_UNDO_FILE_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to restore file from backup");
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Restore failed");
+                continue;
+            }
+            
+            // Success
+            response.type = MSG_UNDO_FILE_ACK;
+            snprintf(response.message, sizeof(response.message),
+                    "Successfully reverted last change to '%s'", msg.filename);
+            send(nm_socket, &response, sizeof(Message), 0);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", "File restored from backup");
         }
     }
     
