@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <time.h>
+#include <sys/time.h>
 
 // Configuration
 #define NM_PORT 8080
@@ -92,7 +93,16 @@ typedef enum {
     MSG_UNDO_FILE_ACK,           // NM/SS → Client: Undo successful
     MSG_UNDO_FILE_ERROR,         // NM/SS → Client: Undo failed (no history)
     // File metadata update messages
-    MSG_UPDATE_FILE_STATS        // SS → NM: Update file statistics (word/char count, last modified)
+    MSG_UPDATE_FILE_STATS,       // SS → NM: Update file statistics (word/char count, last modified)
+    // Fault tolerance messages
+    MSG_SS_EXIT,                 // SS → NM: Graceful shutdown notification
+    MSG_SS_EXIT_ACK,             // NM → SS: Shutdown acknowledged
+    MSG_COPY_FILE_TO_SS,         // NM → SS: Copy file from one SS to another
+    MSG_COPY_FILE_ACK,           // SS → NM: File copy completed
+    MSG_READ_FILE_CONTENT,       // NM → SS: Read file content for backup
+    MSG_READ_FILE_CONTENT_ACK,   // SS → NM: File content data
+    MSG_WRITE_FILE_CONTENT,      // NM → SS: Write file content for restore
+    MSG_WRITE_FILE_CONTENT_ACK   // SS → NM: File write completed
 } MessageType;
 
 // File Access Rights
@@ -175,6 +185,12 @@ typedef struct {
     int request_id;                         // ID of the access request
     int request_count;                      // Number of requests
     AccessRequest requests[20];             // List of access requests
+    // For FAULT TOLERANCE operations
+    char source_ss_id[MAX_ID_LENGTH];       // Source storage server for backup
+    char dest_ss_id[MAX_ID_LENGTH];         // Destination storage server for backup
+    char file_content[BUFFER_SIZE];         // File content for backup/restore
+    long content_length;                    // Length of file content
+    int is_last_chunk;                      // Flag to indicate last chunk
 } Message;
 
 // Function Prototypes

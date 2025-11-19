@@ -2137,6 +2137,63 @@ void* handle_client(void* arg) {
     return NULL;
 }
 
+// Helper function to copy a file from one storage server to another using cp command
+int copy_file_between_servers(const char* filename, int source_ss_idx, int dest_ss_idx) {
+    char log_msg[512];
+    char copy_command[BUFFER_SIZE];
+    
+    // Build the cp command
+    // Source path: storage_servers[source_ss_idx].storage_path/filename
+    // Dest path: storage_servers[dest_ss_idx].storage_path/filename
+    snprintf(copy_command, sizeof(copy_command),
+             "cp '%s/%s' '%s/%s' 2>&1",
+             storage_servers[source_ss_idx].storage_path, filename,
+             storage_servers[dest_ss_idx].storage_path, filename);
+    
+    snprintf(log_msg, sizeof(log_msg),
+             "Copying file '%s' from SS '%s' (%s) to SS '%s' (%s)",
+             filename, 
+             storage_servers[source_ss_idx].ss_id, storage_servers[source_ss_idx].storage_path,
+             storage_servers[dest_ss_idx].ss_id, storage_servers[dest_ss_idx].storage_path);
+    log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+    
+    // Execute the copy command
+    FILE* pipe = popen(copy_command, "r");
+    if (!pipe) {
+        snprintf(log_msg, sizeof(log_msg),
+                 "Failed to execute copy command for file '%s'", filename);
+        log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+        return -1;
+    }
+    
+    // Read any error output
+    char error_output[256] = {0};
+    if (fgets(error_output, sizeof(error_output), pipe) != NULL) {
+        // There was output, likely an error
+        snprintf(log_msg, sizeof(log_msg),
+                 "Copy command error for file '%s': %s", filename, error_output);
+        log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+        pclose(pipe);
+        return -1;
+    }
+    
+    int exit_status = pclose(pipe);
+    if (exit_status != 0) {
+        snprintf(log_msg, sizeof(log_msg),
+                 "Copy command failed for file '%s' with exit status %d", filename, exit_status);
+        log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+        return -1;
+    }
+    
+    snprintf(log_msg, sizeof(log_msg),
+             "Successfully copied file '%s' from SS '%s' to SS '%s'",
+             filename, storage_servers[source_ss_idx].ss_id,
+             storage_servers[dest_ss_idx].ss_id);
+    log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+    
+    return 0;
+}
+
 // Function to handle storage server connections
 void* handle_storage_server(void* arg) {
     int ss_socket = *(int*)arg;
@@ -2275,6 +2332,74 @@ void* handle_storage_server(void* arg) {
         strncpy(response.storage_path, storage_servers[existing_idx].storage_path, MAX_PATH_LENGTH - 1);
         send(ss_socket, &response, sizeof(Message), 0);
         
+        // Check if this server had backed up files that need to be restored
+        if (storage_servers[existing_idx].has_backup) {
+            pthread_mutex_lock(&files_mutex);
+            
+            snprintf(log_msg, sizeof(log_msg),
+                     "Storage Server '%s' has backed up files - initiating restoration",
+                     msg.ss_id);
+            log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+            
+            // Get backup server index
+            int backup_ss_idx = find_ss_by_id(storage_servers[existing_idx].backup_ss_id);
+            
+            if (backup_ss_idx >= 0 && storage_servers[backup_ss_idx].active) {
+                // Get all files that were backed up from this server
+                BackupFileEntry backup_list[MAX_FILES_TOTAL];
+                int backup_count = get_backup_files_for_ss(msg.ss_id, backup_list, MAX_FILES_TOTAL);
+                
+                snprintf(log_msg, sizeof(log_msg),
+                         "Found %d files to restore from backup server '%s'",
+                         backup_count, storage_servers[backup_ss_idx].ss_id);
+                log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+                
+                int restored_count = 0;
+                int failed_count = 0;
+                
+                // Copy each file back to the original server
+                for (int i = 0; i < backup_count; i++) {
+                    snprintf(log_msg, sizeof(log_msg),
+                             "Restoring file '%s' from backup server '%s' to original server '%s'",
+                             backup_list[i].filename, backup_list[i].backup_ss_id, msg.ss_id);
+                    log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+                    
+                    if (copy_file_between_servers(backup_list[i].filename, 
+                                                 backup_ss_idx, existing_idx) == 0) {
+                        // Update file metadata to point back to original server
+                        int file_idx = find_file_efficient(backup_list[i].filename);
+                        if (file_idx >= 0) {
+                            strncpy(files[file_idx].ss_id, msg.ss_id, MAX_ID_LENGTH - 1);
+                        }
+                        restored_count++;
+                    } else {
+                        snprintf(log_msg, sizeof(log_msg),
+                                 "Failed to restore file '%s'",
+                                 backup_list[i].filename);
+                        log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                        failed_count++;
+                    }
+                }
+                
+                snprintf(log_msg, sizeof(log_msg),
+                         "Restoration complete: %d files restored, %d failed",
+                         restored_count, failed_count);
+                log_to_file(nm_log_file, "NM_SERVER", "SUCCESS", log_msg);
+                
+                // Clear backup tracking for this server
+                remove_backup_files_for_ss(msg.ss_id);
+                storage_servers[existing_idx].has_backup = 0;
+                storage_servers[existing_idx].backup_ss_id[0] = '\0';
+            } else {
+                snprintf(log_msg, sizeof(log_msg),
+                         "WARNING: Backup server '%s' not available for restoration",
+                         storage_servers[existing_idx].backup_ss_id);
+                log_to_file(nm_log_file, "NM_SERVER", "WARNING", log_msg);
+            }
+            
+            pthread_mutex_unlock(&files_mutex);
+        }
+        
         pthread_mutex_unlock(&ss_mutex);
     }
     
@@ -2321,6 +2446,103 @@ void* handle_storage_server(void* arg) {
                 }
                 
                 pthread_mutex_unlock(&files_mutex);
+            } else if (ss_msg.type == MSG_SS_EXIT) {
+                // Handle graceful shutdown - backup files to another server
+                char log_msg[512];
+                snprintf(log_msg, sizeof(log_msg),
+                         "Storage Server '%s' requesting graceful shutdown",
+                         ss_id_copy);
+                log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+                
+                pthread_mutex_lock(&ss_mutex);
+                pthread_mutex_lock(&files_mutex);
+                
+                // Find a backup server
+                int backup_ss_idx = find_backup_server(ss_id_copy);
+                
+                if (backup_ss_idx >= 0) {
+                    snprintf(log_msg, sizeof(log_msg),
+                             "Found backup server '%s' for files from '%s'",
+                             storage_servers[backup_ss_idx].ss_id, ss_id_copy);
+                    log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+                    
+                    // Find all files on the exiting server and backup them
+                    int backed_up_count = 0;
+                    int failed_count = 0;
+                    
+                    for (int i = 0; i < file_count; i++) {
+                        if (strcmp(files[i].ss_id, ss_id_copy) == 0) {
+                            // This file is on the exiting server - backup it
+                            snprintf(log_msg, sizeof(log_msg),
+                                     "Backing up file '%s' to server '%s'",
+                                     files[i].filename, storage_servers[backup_ss_idx].ss_id);
+                            log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+                            
+                            // Copy file
+                            if (copy_file_between_servers(files[i].filename, ss_idx, backup_ss_idx) == 0) {
+                                // Update file metadata to point to backup server
+                                strncpy(files[i].ss_id, storage_servers[backup_ss_idx].ss_id, MAX_ID_LENGTH - 1);
+                                
+                                // Add to backup tracking
+                                add_backup_file_entry(files[i].filename, ss_id_copy, 
+                                                     storage_servers[backup_ss_idx].ss_id);
+                                
+                                backed_up_count++;
+                            } else {
+                                snprintf(log_msg, sizeof(log_msg),
+                                         "Failed to backup file '%s'",
+                                         files[i].filename);
+                                log_to_file(nm_log_file, "NM_SERVER", "ERROR", log_msg);
+                                failed_count++;
+                            }
+                        }
+                    }
+                    
+                    // Mark the exiting server with backup info
+                    if (ss_idx >= 0) {
+                        storage_servers[ss_idx].has_backup = 1;
+                        strncpy(storage_servers[ss_idx].backup_ss_id, 
+                               storage_servers[backup_ss_idx].ss_id, MAX_ID_LENGTH - 1);
+                    }
+                    
+                    snprintf(log_msg, sizeof(log_msg),
+                             "Backup complete: %d files backed up, %d failed",
+                             backed_up_count, failed_count);
+                    log_to_file(nm_log_file, "NM_SERVER", "INFO", log_msg);
+                    
+                    // Send acknowledgment
+                    Message ack_msg;
+                    memset(&ack_msg, 0, sizeof(Message));
+                    ack_msg.type = MSG_SS_EXIT_ACK;
+                    snprintf(ack_msg.message, sizeof(ack_msg.message),
+                            "Files backed up successfully (%d files). Safe to disconnect.",
+                            backed_up_count);
+                    send(ss_socket, &ack_msg, sizeof(Message), 0);
+                } else {
+                    // No backup server available
+                    snprintf(log_msg, sizeof(log_msg),
+                             "WARNING: No backup server available for '%s'",
+                             ss_id_copy);
+                    log_to_file(nm_log_file, "NM_SERVER", "WARNING", log_msg);
+                    
+                    Message ack_msg;
+                    memset(&ack_msg, 0, sizeof(Message));
+                    ack_msg.type = MSG_SS_EXIT_ACK;
+                    snprintf(ack_msg.message, sizeof(ack_msg.message),
+                            "Warning: No backup server available. Files will be unavailable until reconnection.");
+                    send(ss_socket, &ack_msg, sizeof(Message), 0);
+                }
+                
+                // Mark server as inactive
+                if (ss_idx >= 0) {
+                    storage_servers[ss_idx].active = 0;
+                }
+                
+                pthread_mutex_unlock(&files_mutex);
+                pthread_mutex_unlock(&ss_mutex);
+                
+                // Exit the monitoring loop
+                break;
             }
         } else if (result == 0 || (result < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
             // Connection closed or error

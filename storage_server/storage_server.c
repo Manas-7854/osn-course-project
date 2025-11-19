@@ -666,6 +666,134 @@ void* handle_nm_messages(void* arg) {
                 log_to_file(ss_log_file, "STORAGE_SERVER", "WARNING", 
                            "Failed to send file statistics update after UNDO");
             }
+        } else if (msg.type == MSG_READ_FILE_CONTENT) {
+            // Handle file content read request for backup
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg),
+                     "READ_FILE_CONTENT request for file '%s'", msg.filename);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+            
+            // Build file path
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            // Open file for reading
+            FILE* file = fopen(filepath, "r");
+            if (!file) {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to open file '%s': %s", msg.filename, strerror(errno));
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", response.message);
+                continue;
+            }
+            
+            // Read and send file content in chunks
+            Message response;
+            char buffer[BUFFER_SIZE];
+            size_t bytes_read;
+            int chunk_count = 0;
+            int is_eof = 0;
+            
+            do {
+                bytes_read = fread(buffer, 1, sizeof(buffer) - 1, file);
+                is_eof = feof(file) || bytes_read < sizeof(buffer) - 1;
+                
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_READ_FILE_CONTENT_ACK;
+                strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+                if (bytes_read > 0) {
+                    memcpy(response.file_content, buffer, bytes_read);
+                }
+                response.content_length = bytes_read;
+                response.is_last_chunk = is_eof ? 1 : 0;
+                
+                if (send(nm_socket, &response, sizeof(Message), 0) < 0) {
+                    log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", 
+                               "Failed to send file content chunk");
+                    break;
+                }
+                chunk_count++;
+            } while (!is_eof && bytes_read > 0);
+            
+            fclose(file);
+            
+            snprintf(log_msg, sizeof(log_msg),
+                     "Sent %d chunks of file '%s' for backup", chunk_count, msg.filename);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
+            
+        } else if (msg.type == MSG_WRITE_FILE_CONTENT) {
+            // Handle file content write request for restore
+            char log_msg[512];
+            snprintf(log_msg, sizeof(log_msg),
+                     "WRITE_FILE_CONTENT request for file '%s' (chunk size: %ld, last: %d)",
+                     msg.filename, msg.content_length, msg.is_last_chunk);
+            log_to_file(ss_log_file, "STORAGE_SERVER", "REQUEST", log_msg);
+            
+            // Build file path
+            char filepath[MAX_PATH_LENGTH + MAX_FILENAME_LENGTH + 2];
+            snprintf(filepath, sizeof(filepath), "%s/%s", storage_path, msg.filename);
+            
+            // Open file for appending (create if doesn't exist)
+            static FILE* restore_file = NULL;
+            static char current_restore_filename[MAX_FILENAME_LENGTH] = {0};
+            
+            // If this is a new file or different file, close previous and open new
+            if (restore_file == NULL || strcmp(current_restore_filename, msg.filename) != 0) {
+                if (restore_file) {
+                    fclose(restore_file);
+                }
+                restore_file = fopen(filepath, "w");
+                strncpy(current_restore_filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+                
+                if (!restore_file) {
+                    Message response;
+                    memset(&response, 0, sizeof(Message));
+                    response.type = MSG_ERROR;
+                    snprintf(response.message, sizeof(response.message),
+                            "Failed to create file '%s': %s", msg.filename, strerror(errno));
+                    send(nm_socket, &response, sizeof(Message), 0);
+                    log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", response.message);
+                    current_restore_filename[0] = '\0';
+                    continue;
+                }
+            }
+            
+            // Write content chunk
+            if (fwrite(msg.file_content, 1, msg.content_length, restore_file) != (size_t)msg.content_length) {
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_ERROR;
+                snprintf(response.message, sizeof(response.message),
+                        "Failed to write to file '%s'", msg.filename);
+                send(nm_socket, &response, sizeof(Message), 0);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", response.message);
+                fclose(restore_file);
+                restore_file = NULL;
+                current_restore_filename[0] = '\0';
+                continue;
+            }
+            
+            // If this is the last chunk, close the file and send acknowledgment
+            if (msg.is_last_chunk) {
+                fclose(restore_file);
+                restore_file = NULL;
+                current_restore_filename[0] = '\0';
+                
+                Message response;
+                memset(&response, 0, sizeof(Message));
+                response.type = MSG_WRITE_FILE_CONTENT_ACK;
+                strncpy(response.filename, msg.filename, MAX_FILENAME_LENGTH - 1);
+                snprintf(response.message, sizeof(response.message),
+                        "File '%s' restored successfully", msg.filename);
+                send(nm_socket, &response, sizeof(Message), 0);
+                
+                snprintf(log_msg, sizeof(log_msg),
+                         "File '%s' restored successfully", msg.filename);
+                log_to_file(ss_log_file, "STORAGE_SERVER", "SUCCESS", log_msg);
+            }
         }
     }
     
@@ -1139,6 +1267,39 @@ int main(int argc, char* argv[]) {
         
         if (strcmp(command, "exit") == 0) {
             log_message("STORAGE_SERVER", "Disconnecting from Name Server");
+            
+            // Send exit notification to Name Server
+            if (nm_socket >= 0) {
+                Message exit_msg;
+                memset(&exit_msg, 0, sizeof(Message));
+                exit_msg.type = MSG_SS_EXIT;
+                strncpy(exit_msg.ss_id, ss_id, MAX_ID_LENGTH - 1);
+                
+                log_message("STORAGE_SERVER", "Sending exit notification to Name Server");
+                log_to_file(ss_log_file, "STORAGE_SERVER", "INFO", "Sending graceful shutdown notification");
+                
+                if (send(nm_socket, &exit_msg, sizeof(Message), 0) > 0) {
+                    // Wait for acknowledgment
+                    Message ack_msg;
+                    struct timeval tv;
+                    tv.tv_sec = 5;  // 5 second timeout
+                    tv.tv_usec = 0;
+                    setsockopt(nm_socket, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
+                    
+                    int bytes = recv(nm_socket, &ack_msg, sizeof(Message), 0);
+                    if (bytes > 0 && ack_msg.type == MSG_SS_EXIT_ACK) {
+                        log_message("STORAGE_SERVER", ack_msg.message);
+                        log_to_file(ss_log_file, "STORAGE_SERVER", "ACK", ack_msg.message);
+                    } else {
+                        log_message("STORAGE_SERVER", "Timeout waiting for exit acknowledgment");
+                        log_to_file(ss_log_file, "STORAGE_SERVER", "WARNING", "No exit acknowledgment received");
+                    }
+                } else {
+                    log_error("STORAGE_SERVER", "Failed to send exit notification");
+                    log_to_file(ss_log_file, "STORAGE_SERVER", "ERROR", "Failed to send exit notification");
+                }
+            }
+            
             break;
         } else if (strcmp(command, "help") == 0) {
             print_menu();

@@ -19,6 +19,11 @@ pthread_mutex_t cache_mutex = PTHREAD_MUTEX_INITIALIZER;
 TrieNode* trie_root = NULL;
 FILE* nm_log_file = NULL;
 
+// Backup file tracking
+BackupFileEntry backup_files[MAX_FILES_TOTAL];
+int backup_file_count = 0;
+pthread_mutex_t backup_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 // Initialize file manager
 void file_manager_init(FILE* log_file) {
     client_count = 0;
@@ -190,4 +195,71 @@ int find_file_efficient(const char* filename) {
     }
     
     return result;
+}
+
+// Add a backup file entry
+int add_backup_file_entry(const char* filename, const char* original_ss_id, const char* backup_ss_id) {
+    pthread_mutex_lock(&backup_mutex);
+    
+    if (backup_file_count >= MAX_FILES_TOTAL) {
+        pthread_mutex_unlock(&backup_mutex);
+        return -1;
+    }
+    
+    // Add new entry
+    strncpy(backup_files[backup_file_count].filename, filename, MAX_FILENAME_LENGTH - 1);
+    strncpy(backup_files[backup_file_count].original_ss_id, original_ss_id, MAX_ID_LENGTH - 1);
+    strncpy(backup_files[backup_file_count].backup_ss_id, backup_ss_id, MAX_ID_LENGTH - 1);
+    backup_file_count++;
+    
+    pthread_mutex_unlock(&backup_mutex);
+    return 0;
+}
+
+// Remove all backup file entries for a specific server
+void remove_backup_files_for_ss(const char* ss_id) {
+    pthread_mutex_lock(&backup_mutex);
+    
+    int i = 0;
+    while (i < backup_file_count) {
+        if (strcmp(backup_files[i].original_ss_id, ss_id) == 0) {
+            // Remove this entry by shifting remaining entries
+            for (int j = i; j < backup_file_count - 1; j++) {
+                backup_files[j] = backup_files[j + 1];
+            }
+            backup_file_count--;
+            // Don't increment i, check this position again
+        } else {
+            i++;
+        }
+    }
+    
+    pthread_mutex_unlock(&backup_mutex);
+}
+
+// Get all backup files for a specific server
+int get_backup_files_for_ss(const char* ss_id, BackupFileEntry* result_array, int max_results) {
+    pthread_mutex_lock(&backup_mutex);
+    
+    int count = 0;
+    for (int i = 0; i < backup_file_count && count < max_results; i++) {
+        if (strcmp(backup_files[i].original_ss_id, ss_id) == 0) {
+            result_array[count] = backup_files[i];
+            count++;
+        }
+    }
+    
+    pthread_mutex_unlock(&backup_mutex);
+    return count;
+}
+
+// Find a suitable backup server (not the same as original)
+int find_backup_server(const char* original_ss_id) {
+    for (int i = 0; i < ss_count; i++) {
+        if (storage_servers[i].active && 
+            strcmp(storage_servers[i].ss_id, original_ss_id) != 0) {
+            return i;
+        }
+    }
+    return -1;
 }
